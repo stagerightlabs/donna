@@ -2,7 +2,34 @@
 
 A personal triage CLI. One command says what needs attention now, and why.
 
-Donna is at an early stage: the command runs, but it has no features yet.
+Donna is at an early stage. Today it keeps personal tasks, and the commands can still change.
+
+```bash
+donna add "Review the plan" --link plan.md   # a link is a row ID, file or URL
+donna list
+donna show task:1
+donna open task:1                            # opens a linked file in the viewer
+donna done task:1
+```
+
+`1` is a short form of `task:1`. Every command takes `--json`.
+
+## Files
+
+| File | Holds |
+| --- | --- |
+| `~/.local/share/donna/donna.db` | The tasks |
+| `~/.config/donna/config.toml` | Settings (optional) |
+
+Set `DONNA_HOME` to a folder to keep both files there instead.
+
+The one setting is the program that shows a file. The default is [Leaf](https://github.com/RivoLink/leaf):
+
+```toml
+viewer = ["leaf"]
+```
+
+When the viewer is not installed, Donna uses `$PAGER`, and with no pager it prints the path.
 
 ## Development
 
