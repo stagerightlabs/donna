@@ -93,7 +93,7 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["set", "1", "--due", "someday"],
         &["set", "1", "--urgency", "never"],
         &["set", "1", "--due", "3d", "--no-due"],
-        &["snooze", "1"],
+        &["snooze"],
     ] {
         donna.text(args, 2);
     }
@@ -136,7 +136,7 @@ fn each_decision_replaces_the_one_before() {
     donna.json(&["snooze", "1", "3d"]);
     check(&donna, &["set", "1", "--urgency", "soon"], "soon", "marked soon");
     donna.json(&["wait", "1", "Sam"]);
-    donna.json(&["snooze", "1", "3d"]);
+    check(&donna, &["snooze", "1"], "snoozed", "snoozed for 3 days");
     assert_eq!(donna.json(&["show", "1"])["waiting_on"], "Sam");
 
     assert!(donna.text(&["snooze", "1", "today"], 1).1.contains("after today"));
@@ -192,4 +192,11 @@ fn list_prints_groups_in_order_and_counts_later() {
     let items = donna.json(&["list"])["items"].clone();
     assert_eq!(items.as_array().unwrap().len(), 5);
     assert_eq!(items[4]["reason"], "due in 60 days");
+}
+
+#[test]
+fn triage_refuses_to_run_without_a_terminal() {
+    let donna = Donna::new();
+    assert!(donna.text(&["triage"], 1).1.contains("needs a terminal"));
+    donna.text(&["triage", "--json"], 2);
 }

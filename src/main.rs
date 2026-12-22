@@ -2,17 +2,19 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use anyhow::Result;
-use clap::{ArgGroup, Parser, Subcommand};
+use anyhow::{Result, bail};
+use clap::error::ErrorKind;
+use clap::{ArgGroup, CommandFactory, Parser, Subcommand};
 use donna::app::{App, Due, Entry};
 use donna::config::Config;
-use donna::dates::When;
-use donna::item::{ItemRef, Progress, Urgency};
+use donna::dates::{DEFAULT_SNOOZE, When};
+use donna::item::{ItemRef, Urgency};
 use donna::paths::Paths;
+use donna::print;
+use donna::terminal::Terminal;
 use donna::triage::Group;
 use donna::viewer;
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
+use donna::walk::walk;
 use serde_json::json;
 
 /// What needs attention now, and why.
@@ -50,6 +52,8 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Answer for each new or stale item with one key
+    Triage,
     /// Show one item
     Show {
         #[arg(value_name = "REF")]
@@ -75,6 +79,7 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
         /// Tomorrow, a weekday, 3d or YYYY-MM-DD
+        #[arg(default_value = DEFAULT_SNOOZE)]
         when: When,
     },
     /// Mark an item as waiting on a person or event
@@ -115,6 +120,16 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     let mut out = io::stdout().lock();
+    let interactive = io::stdin().is_terminal() && out.is_terminal();
+    if let Some(Command::Triage) = cli.command {
+        if cli.json {
+            let message = "triage asks questions, so it cannot be used with --json";
+            Cli::command().error(ErrorKind::ArgumentConflict, message).exit();
+        }
+        if !interactive {
+            bail!("triage needs a terminal");
+        }
+    }
     let paths = Paths::from_env()?;
     let mut app = App::open(&paths)?;
 
@@ -131,7 +146,7 @@ fn run(cli: Cli) -> Result<()> {
             } else if entries.is_empty() {
                 writeln!(out, "Nothing needs attention now.")?;
             } else {
-                write_groups(&mut out, &entries, false)?;
+                print::groups(&mut out, &entries, false)?;
             }
         }
         Command::List { all } => {
@@ -143,15 +158,16 @@ fn run(cli: Cli) -> Result<()> {
             } else if entries.is_empty() {
                 writeln!(out, "Nothing is open.")?;
             } else {
-                write_groups(&mut out, &entries, all)?;
+                print::groups(&mut out, &entries, all)?;
             }
         }
+        Command::Triage => walk(&mut app, &mut Terminal, &mut out)?,
         Command::Show { item_ref } => {
             let entry = app.show(&item_ref)?;
             if cli.json {
                 writeln!(out, "{}", json!(entry))?;
             } else {
-                write_details(&mut out, &entry)?;
+                print::details(&mut out, &entry)?;
             }
         }
         Command::Set { item_ref, urgency, due, no_due } => {
@@ -177,7 +193,6 @@ fn run(cli: Cli) -> Result<()> {
                 writeln!(out, "{}", json!({ "ref": item_ref, "paths": files }))?;
                 return Ok(());
             }
-            let interactive = io::stdin().is_terminal() && out.is_terminal();
             for file in files {
                 if !(interactive && open_file(&paths, &file)?) {
                     writeln!(out, "{}", file.display())?;
@@ -199,80 +214,8 @@ fn open_file(paths: &Paths, file: &Path) -> Result<bool> {
     viewer::view(&config.viewer, pager.as_deref(), file)
 }
 
-/// Says what a command did, and where the item is now.
 fn write_result(out: &mut impl Write, json: bool, result: &str, entry: &Entry) -> io::Result<()> {
-    if json {
-        return writeln!(out, "{}", json!(entry));
-    }
-    match &entry.verdict {
-        Some(v) => writeln!(out, "{result}: {}  ({}: {})", line(entry), v.group.name(), v.reason),
-        None => writeln!(out, "{result}: {}", line(entry)),
-    }
-}
-
-/// Expects the entries in group order. LATER and SNOOZED are only counts, unless `all` is set.
-fn write_groups(out: &mut impl Write, entries: &[Entry], all: bool) -> io::Result<()> {
-    for (i, entries) in entries.chunk_by(|a, b| a.group() == b.group()).enumerate() {
-        let Some(group) = entries[0].group() else { continue };
-        if i > 0 {
-            writeln!(out)?;
-        }
-        if !all && matches!(group, Group::Later | Group::Snoozed) {
-            writeln!(out, "{}  {}", group.name(), entries.len())?;
-            continue;
-        }
-        writeln!(out, "{}", group.name())?;
-        for entry in entries {
-            let reason = entry.verdict.as_ref().map_or("", |verdict| &verdict.reason);
-            writeln!(out, "  {}  ({reason})", line(entry))?;
-        }
-    }
-    Ok(())
-}
-
-fn line(entry: &Entry) -> String {
-    let item = &entry.item;
-    match &item.link {
-        Some(link) => format!("{}  {}  [{link}]", item.item_ref, item.title),
-        None => format!("{}  {}", item.item_ref, item.title),
-    }
-}
-
-fn write_details(out: &mut impl Write, entry: &Entry) -> io::Result<()> {
-    let item = &entry.item;
-    let attention = &item.attention;
-    writeln!(out, "{}  {}", item.item_ref, item.title)?;
-    if let Some(link) = &item.link {
-        writeln!(out, "  Link     {link}")?;
-    }
-    if let Some(verdict) = &entry.verdict {
-        writeln!(out, "  Group    {} ({})", verdict.group.name(), verdict.reason)?;
-    }
-    if item.progress == Progress::InProgress {
-        writeln!(out, "  Started  yes")?;
-    }
-    if let Some(urgency) = attention.urgency {
-        writeln!(out, "  Urgency  {}", urgency.as_str())?;
-    }
-    if let Some(due) = attention.due {
-        writeln!(out, "  Due      {due}")?;
-    }
-    if let Some(back) = attention.attention_at {
-        writeln!(out, "  Back on  {back}")?;
-    }
-    if let Some(who) = &attention.waiting_on {
-        writeln!(out, "  Waiting  {who}")?;
-    }
-    writeln!(out, "  Added    {}", local(item.created_at))?;
-    writeln!(out, "  Touched  {}", local(attention.last_touched))?;
-    if let Some(done_at) = item.done_at {
-        writeln!(out, "  Done     {}", local(done_at))?;
-    }
-    Ok(())
-}
-
-fn local(time: Timestamp) -> String {
-    time.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()
+    if json { writeln!(out, "{}", json!(entry)) } else { print::result(out, result, entry) }
 }
 
 fn is_broken_pipe(error: &anyhow::Error) -> bool {
@@ -282,7 +225,6 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn cli_definition_is_valid() {

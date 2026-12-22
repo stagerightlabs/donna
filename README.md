@@ -12,14 +12,15 @@ donna list                                   # everything open, in groups
 donna list --all                             # later and snoozed items too
 donna show task:1
 donna set task:1 --urgency soon              # now, soon or later
-donna snooze task:1 3d                       # hide it, unless its deadline comes first
+donna snooze task:1 friday                   # hide it, unless its deadline comes first (default: 3d)
 donna wait task:1 "Sam"
 donna start task:1
+donna triage                                 # answer for new and stale items, one key each
 donna open task:1                            # opens a linked file in the viewer
 donna done task:1
 ```
 
-`1` is a short form of `task:1`. Every command takes `--json`.
+`1` is a short form of `task:1`. Every command except `triage` takes `--json`.
 
 ## Groups
 

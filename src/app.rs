@@ -11,6 +11,7 @@ use crate::item::{Attention, Item, ItemRef, Progress, Urgency};
 use crate::paths::Paths;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
+use crate::walk::needs_triage;
 
 /// An item with its group and reason. A finished item has neither.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -86,6 +87,13 @@ impl App {
     pub fn next(&self) -> Result<Vec<Entry>> {
         let mut entries = self.list()?;
         entries.retain(|entry| entry.group() == Some(Group::Now));
+        Ok(entries)
+    }
+
+    /// The items that `triage` asks about.
+    pub fn untriaged(&self) -> Result<Vec<Entry>> {
+        let mut entries = self.list()?;
+        entries.retain(needs_triage);
         Ok(entries)
     }
 
