@@ -1,0 +1,48 @@
+# Settings for git-cliff, which writes CHANGELOG.md from the commits on main.
+# Squash merges use the pull request title as the commit subject.
+
+[changelog]
+header = "# Changelog\n"
+body = """
+
+{% if version %}## {{ version | trim_start_matches(pat="v") }} ({{ timestamp | date(format="%Y-%m-%d") }})\
+{% else %}## Unreleased{% endif %}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+{% if commit.breaking %}**Breaking:** {% endif %}\
+{{ commit.message | split(pat="\n") | first | trim }}
+{% endfor -%}
+{% endfor -%}
+"""
+trim = true
+postprocessors = [
+    { pattern = '\(#([0-9]+)\)', replace = "([#${1}](https://github.com/stagerightlabs/donna/pull/${1}))" },
+]
+
+[git]
+conventional_commits = true
+# Keep a badly titled commit, under "Other", instead of dropping it silently.
+filter_unconventional = false
+# A breaking change is listed even when its type is skipped below.
+protect_breaking_commits = true
+tag_pattern = "^v[0-9]"
+sort_commits = "newest"
+# The numbers set the order of the groups and are not printed.
+commit_parsers = [
+    { message = "^feat", group = "<!-- 0 -->Features" },
+    { message = "^fix", group = "<!-- 1 -->Bug Fixes" },
+    { message = "^perf", group = "<!-- 2 -->Performance" },
+    { message = "^refactor", group = "<!-- 3 -->Refactoring" },
+    { message = "^docs", group = "<!-- 4 -->Documentation" },
+    { message = '^(style|test|chore)\(.+\)!:', group = "<!-- 5 -->Other" },
+    { message = "^(style|test|chore)", skip = true },
+    { message = ".*", group = "<!-- 5 -->Other" },
+]
+
+[bump]
+initial_tag = "v0.1.0"
+# Before 1.0.0, a breaking change bumps the minor version.
+breaking_always_bump_major = false

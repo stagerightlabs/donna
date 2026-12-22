@@ -56,6 +56,18 @@ cargo run --example sandbox --features fixtures -- /tmp/donna-sandbox
 
 Tests and examples use invented data only. Never commit real tasks, rows or plans.
 
+## Releases
+
+[git-cliff](https://git-cliff.org) writes `CHANGELOG.md` from the commits on `main`. A squash merge uses the pull request title as the commit subject, so the title is the changelog entry. Do not edit the file by hand.
+
+```bash
+cargo install git-cliff --locked   # once
+git cliff --unreleased             # preview the next entries
+scripts/release.sh                 # bump the version, update the changelog, commit and tag
+```
+
+The script works from an up-to-date `main` and pushes nothing. `feat` and breaking changes bump the minor version, and anything else bumps the patch version. To choose the version yourself, pass it: `scripts/release.sh 1.0.0`. `style`, `test` and `chore` commits are not listed unless they are breaking.
+
 ## Commit Messages
 
 This project uses [Conventional Commits (with scope)](https://www.conventionalcommits.org/en/v1.0.0/#commit-message-with-scope)
