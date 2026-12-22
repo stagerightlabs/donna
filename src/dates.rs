@@ -6,6 +6,9 @@ use anyhow::{Context, Result};
 use jiff::ToSpan;
 use jiff::civil::{Date, Weekday};
 
+/// How long a snooze lasts when the user names no day.
+pub const DEFAULT_SNOOZE: &str = "3d";
+
 /// A day as typed. `on` turns it into a date.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum When {
