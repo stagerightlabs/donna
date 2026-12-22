@@ -4,14 +4,16 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use clap::ValueEnum;
 use jiff::Timestamp;
-use rusqlite::types::Type;
+use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
-use crate::item::{Item, ItemRef};
+use crate::item::{Attention, Item, ItemRef, Progress, Urgency};
 
 /// Migration N takes the database from version N to N + 1. Only add to the end.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE tasks (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         title      TEXT NOT NULL,
@@ -27,10 +29,16 @@ const MIGRATIONS: &[&str] = &["
         waiting_on   TEXT,
         last_touched TEXT NOT NULL
     ) STRICT;
-"];
+",
+    "
+    ALTER TABLE tasks ADD COLUMN in_progress INTEGER NOT NULL DEFAULT 0
+        CHECK (in_progress IN (0, 1));
+",
+];
 
 const SELECT_TASK: &str = "
-    SELECT t.id, t.title, t.link, t.created_at, t.done_at, a.last_touched
+    SELECT t.id, t.title, t.link, t.created_at, t.done_at, t.in_progress,
+           a.due, a.attention_at, a.urgency, a.waiting_on, a.last_touched
     FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -56,14 +64,20 @@ impl Store {
         Ok(Self { conn })
     }
 
-    pub fn add_task(&mut self, title: &str, link: Option<&str>, now: Timestamp) -> Result<Item> {
+    pub fn add_task(
+        &mut self,
+        title: &str,
+        link: Option<&str>,
+        created_at: Timestamp,
+        attention: &Attention,
+    ) -> Result<Item> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO tasks (title, link, created_at) VALUES (?1, ?2, ?3)",
-            params![title, link, now.to_string()],
+            params![title, link, created_at.to_string()],
         )?;
         let item_ref = ItemRef::Task(tx.last_insert_rowid());
-        touch(&tx, &item_ref, now)?;
+        save_attention(&tx, &item_ref, attention)?;
         tx.commit()?;
         self.task(&item_ref)?.context("the new task is missing")
     }
@@ -77,12 +91,29 @@ impl Store {
     }
 
     pub fn task(&self, item_ref: &ItemRef) -> Result<Option<Item>> {
+        find_task(&self.conn, item_ref)
+    }
+
+    /// Lets `change` edit a task's progress and attention record, inside one write lock.
+    /// Nothing is saved when it fails. Returns `None` when the task does not exist.
+    pub fn update_task(
+        &mut self,
+        item_ref: &ItemRef,
+        change: impl FnOnce(&mut Item) -> Result<()>,
+    ) -> Result<Option<Item>> {
         let ItemRef::Task(id) = item_ref;
-        let item = self
-            .conn
-            .query_row(&format!("{SELECT_TASK} WHERE t.id = ?1"), [id], read_task)
-            .optional()?;
-        Ok(item)
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(mut item) = find_task(&tx, item_ref)? else {
+            return Ok(None);
+        };
+        change(&mut item)?;
+        tx.execute(
+            "UPDATE tasks SET in_progress = ?2 WHERE id = ?1",
+            params![id, item.progress == Progress::InProgress],
+        )?;
+        save_attention(&tx, item_ref, &item.attention)?;
+        tx.commit()?;
+        Ok(Some(item))
     }
 
     /// Returns false when the task does not exist or was already done.
@@ -94,7 +125,10 @@ impl Store {
             params![id, now.to_string()],
         )?;
         if changed == 1 {
-            touch(&tx, item_ref, now)?;
+            tx.execute(
+                "UPDATE attention SET last_touched = ?2 WHERE ref = ?1",
+                params![item_ref.to_string(), now.to_string()],
+            )?;
         }
         tx.commit()?;
         Ok(changed == 1)
@@ -141,13 +175,26 @@ fn version(conn: &Connection) -> Result<usize> {
     usize::try_from(version).context("the database has an invalid version")
 }
 
-fn touch(conn: &Connection, item_ref: &ItemRef, now: Timestamp) -> Result<()> {
+fn save_attention(conn: &Connection, item_ref: &ItemRef, attention: &Attention) -> Result<()> {
     conn.execute(
-        "INSERT INTO attention (ref, last_touched) VALUES (?1, ?2)
-         ON CONFLICT (ref) DO UPDATE SET last_touched = excluded.last_touched",
-        params![item_ref.to_string(), now.to_string()],
+        "REPLACE INTO attention (ref, due, attention_at, urgency, waiting_on, last_touched)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            item_ref.to_string(),
+            attention.due.map(|date| date.to_string()),
+            attention.attention_at.map(|date| date.to_string()),
+            attention.urgency.map(Urgency::as_str),
+            attention.waiting_on,
+            attention.last_touched.to_string(),
+        ],
     )?;
     Ok(())
+}
+
+fn find_task(conn: &Connection, item_ref: &ItemRef) -> Result<Option<Item>> {
+    let ItemRef::Task(id) = item_ref;
+    let query = format!("{SELECT_TASK} WHERE t.id = ?1");
+    Ok(conn.query_row(&query, [id], read_task).optional()?)
 }
 
 fn read_task(row: &Row) -> rusqlite::Result<Item> {
@@ -155,15 +202,39 @@ fn read_task(row: &Row) -> rusqlite::Result<Item> {
         item_ref: ItemRef::Task(row.get(0)?),
         title: row.get(1)?,
         link: row.get(2)?,
-        created_at: parse_time(3, row.get(3)?)?,
-        done_at: row.get::<_, Option<String>>(4)?.map(|t| parse_time(4, t)).transpose()?,
-        last_touched: parse_time(5, row.get(5)?)?,
+        created_at: parse(row, 3, str::parse)?,
+        done_at: parse_optional(row, 4, str::parse)?,
+        progress: if row.get(5)? { Progress::InProgress } else { Progress::NotStarted },
+        attention: Attention {
+            due: parse_optional(row, 6, str::parse)?,
+            attention_at: parse_optional(row, 7, str::parse)?,
+            urgency: parse_optional(row, 8, |text| Urgency::from_str(text, false))?,
+            waiting_on: row.get(9)?,
+            last_touched: parse(row, 10, str::parse)?,
+        },
     })
 }
 
-fn parse_time(column: usize, text: String) -> rusqlite::Result<Timestamp> {
-    text.parse()
-        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e)))
+type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+
+fn parse<T, E: Into<BoxedError>>(
+    row: &Row,
+    column: usize,
+    read: impl Fn(&str) -> Result<T, E>,
+) -> rusqlite::Result<T> {
+    let text: String = row.get(column)?;
+    read(&text).map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, e.into()))
+}
+
+fn parse_optional<T, E: Into<BoxedError>>(
+    row: &Row,
+    column: usize,
+    read: impl Fn(&str) -> Result<T, E>,
+) -> rusqlite::Result<Option<T>> {
+    match row.get_ref(column)? {
+        ValueRef::Null => Ok(None),
+        _ => parse(row, column, read).map(Some),
+    }
 }
 
 #[cfg(test)]
@@ -182,8 +253,9 @@ mod tests {
         let finished = at("2026-01-03T00:00:00Z");
 
         let mut store = Store::open(&path).unwrap();
-        let first = store.add_task("first", Some("ENG-1"), created).unwrap();
-        store.add_task("second", None, created).unwrap();
+        let first =
+            store.add_task("first", Some("ENG-1"), created, &Attention::new(created)).unwrap();
+        store.add_task("second", None, created, &Attention::new(created)).unwrap();
         drop(store);
 
         let mut store = Store::open(&path).unwrap();
@@ -193,10 +265,62 @@ mod tests {
         assert!(!store.finish_task(&ItemRef::Task(99), finished).unwrap());
 
         let done = store.task(&first.item_ref).unwrap().unwrap();
-        assert_eq!((done.done_at, done.last_touched), (Some(finished), finished));
+        assert_eq!((done.done_at, done.attention.last_touched), (Some(finished), finished));
         let open: Vec<_> = store.open_tasks().unwrap().into_iter().map(|t| t.title).collect();
         assert_eq!(open, ["second"]);
         assert_eq!(store.task(&ItemRef::Task(99)).unwrap(), None);
+    }
+
+    #[test]
+    fn updates_are_saved_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("donna.db")).unwrap();
+        let created = at("2026-01-02T03:04:05Z");
+        let added = store.add_task("task", None, created, &Attention::new(created)).unwrap();
+
+        let full = Attention {
+            due: Some("2026-02-01".parse().unwrap()),
+            attention_at: Some("2026-01-20".parse().unwrap()),
+            urgency: Some(Urgency::Soon),
+            waiting_on: Some("Sam".into()),
+            last_touched: at("2026-01-03T00:00:00Z"),
+        };
+        let updated = store.update_task(&added.item_ref, |item| {
+            item.progress = Progress::InProgress;
+            item.attention = full.clone();
+            Ok(())
+        });
+        let updated = updated.unwrap().unwrap();
+        assert_eq!((&updated.attention, updated.progress), (&full, Progress::InProgress));
+        assert_eq!(store.task(&added.item_ref).unwrap().unwrap(), updated);
+
+        let failed = store.update_task(&added.item_ref, |item| {
+            item.attention.due = None;
+            bail!("no")
+        });
+        assert!(failed.is_err());
+        assert_eq!(store.task(&added.item_ref).unwrap().unwrap(), updated);
+        assert_eq!(store.update_task(&ItemRef::Task(99), |_| Ok(())).unwrap(), None);
+    }
+
+    #[test]
+    fn upgrades_a_database_from_the_first_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("donna.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(MIGRATIONS[0]).unwrap();
+        old.execute_batch(
+            "INSERT INTO tasks (title, created_at) VALUES ('old', '2026-01-02T03:04:05Z');
+             INSERT INTO attention (ref, last_touched) VALUES ('task:1', '2026-01-02T03:04:05Z');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(old);
+
+        let items = Store::open(&path).unwrap().open_tasks().unwrap();
+        assert_eq!((items.len(), items[0].title.as_str()), (1, "old"));
+        assert_eq!(items[0].progress, Progress::NotStarted);
+        assert_eq!(items[0].attention, Attention::new(at("2026-01-02T03:04:05Z")));
     }
 
     #[test]
@@ -217,7 +341,8 @@ mod tests {
                 scope.spawn(|| {
                     let mut store = Store::open(&path).unwrap();
                     for _ in 0..5 {
-                        store.add_task("task", None, Timestamp::UNIX_EPOCH).unwrap();
+                        let epoch = Timestamp::UNIX_EPOCH;
+                        store.add_task("task", None, epoch, &Attention::new(epoch)).unwrap();
                     }
                 });
             }

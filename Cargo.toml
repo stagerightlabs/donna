@@ -5,6 +5,14 @@ edition = "2024"
 description = "A personal triage CLI: what needs attention now, and why"
 publish = false
 
+[features]
+# Fake data for the tests and the sandbox. Never on in the installed program.
+fixtures = []
+
+[[example]]
+name = "sandbox"
+required-features = ["fixtures"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

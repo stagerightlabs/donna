@@ -41,7 +41,8 @@ fn a_task_goes_from_added_to_done() {
     assert_eq!(added["link"], "ENG-245");
     donna.json(&["add", "Buy milk"]);
 
-    let expected = "task:1  Call the printer  [ENG-245]\ntask:2  Buy milk\n";
+    let expected = "NEW\n  task:1  Call the printer  [ENG-245]  (not triaged yet)\n  \
+                    task:2  Buy milk  (not triaged yet)\n";
     assert_eq!(donna.text(&["list"], 0).0, expected);
     assert_eq!(donna.json(&["show", "1"]), added);
     assert!(donna.text(&["show", "task:1"], 0).0.contains("Link     ENG-245"));
@@ -77,11 +78,118 @@ fn open_prints_paths_without_a_terminal() {
 #[test]
 fn exit_codes_separate_failure_from_bad_usage() {
     let donna = Donna::new();
-    for args in [&["show", "9"][..], &["done", "9"], &["add", " "]] {
+    for args in
+        [&["show", "9"][..], &["done", "9"], &["add", " "], &["start", "9"], &["wait", "9", " "]]
+    {
         let (stdout, stderr) = donna.text(args, 1);
         assert!(stdout.is_empty() && stderr.starts_with("donna: "), "{args:?}: {stderr}");
     }
-    for args in [&["show", "nope"][..], &["add"], &["nope"], &["list", "--nope"]] {
+    for args in [
+        &["show", "nope"][..],
+        &["add"],
+        &["nope"],
+        &["list", "--nope"],
+        &["set", "1"],
+        &["set", "1", "--due", "someday"],
+        &["set", "1", "--urgency", "never"],
+        &["set", "1", "--due", "3d", "--no-due"],
+        &["snooze", "1"],
+    ] {
         donna.text(args, 2);
     }
+}
+
+/// Runs a command on `task:1` and checks where the item is after it.
+fn check(donna: &Donna, args: &[&str], group: &str, reason: &str) {
+    let entry = donna.json(args);
+    assert_eq!((&entry["group"], &entry["reason"]), (&group.into(), &reason.into()), "{args:?}");
+    assert_eq!(donna.json(&["show", "1"]), entry);
+}
+
+#[test]
+fn a_deadline_beats_a_snooze() {
+    let donna = Donna::new();
+    assert_eq!(donna.text(&[], 0).0, "Nothing needs attention now.\n");
+    check(&donna, &["add", "Pay rent", "--due", "tomorrow"], "now", "due tomorrow");
+    let snoozed = donna.json(&["snooze", "1", "3d"]);
+    assert_eq!(snoozed["group"], "now");
+    assert!(snoozed["attention_at"].is_string());
+    assert_eq!(donna.text(&[], 0).0, "NOW\n  task:1  Pay rent  (due tomorrow)\n");
+    assert_eq!(donna.json(&["next"]), donna.json(&[]));
+
+    donna.json(&["set", "1", "--no-due"]);
+    assert_eq!(donna.text(&["list"], 0).0, "SNOOZED  1\n");
+    let all = donna.text(&["list", "--all"], 0).0;
+    assert_eq!(all, "SNOOZED\n  task:1  Pay rent  (snoozed for 3 days)\n");
+    assert_eq!(donna.json(&["list", "--all"])["items"][0]["group"], "snoozed");
+    assert!(donna.json(&["list"])["items"].as_array().unwrap().is_empty());
+    assert_eq!(donna.json(&["show", "1"])["group"], "snoozed");
+}
+
+#[test]
+fn each_decision_replaces_the_one_before() {
+    let donna = Donna::new();
+    check(&donna, &["add", "Fix the gate", "--soon"], "soon", "marked soon");
+    check(&donna, &["set", "1", "--urgency", "now"], "now", "marked now");
+    check(&donna, &["wait", "1", "Sam\n"], "waiting", "waiting on Sam");
+    check(&donna, &["start", "1"], "soon", "in progress");
+    donna.json(&["snooze", "1", "3d"]);
+    check(&donna, &["set", "1", "--urgency", "soon"], "soon", "marked soon");
+    donna.json(&["wait", "1", "Sam"]);
+    donna.json(&["snooze", "1", "3d"]);
+    assert_eq!(donna.json(&["show", "1"])["waiting_on"], "Sam");
+
+    assert!(donna.text(&["snooze", "1", "today"], 1).1.contains("after today"));
+    donna.json(&["done", "1"]);
+    assert!(donna.text(&["start", "1"], 1).1.contains("already done"));
+    assert!(donna.json(&["show", "1"]).get("group").is_none());
+}
+
+#[test]
+fn a_snooze_that_is_over_ends_with_the_next_decision() {
+    let donna = Donna::new();
+    donna.json(&["add", "Fix the gate"]);
+    donna.json(&["snooze", "1", "tomorrow"]);
+    let database = donna.home.path().join("donna.db");
+    let sql = "UPDATE attention SET attention_at = '2026-01-01'";
+    rusqlite::Connection::open(database).unwrap().execute(sql, []).unwrap();
+
+    assert_eq!(donna.json(&["show", "1"])["reason"], "back from a snooze");
+    check(&donna, &["wait", "1", "Sam"], "waiting", "waiting on Sam");
+}
+
+#[test]
+fn list_prints_groups_in_order_and_counts_later() {
+    let donna = Donna::new();
+    donna.json(&["add", "Someday", "--due", "60d"]);
+    donna.json(&["add", "Untriaged"]);
+    donna.json(&["add", "This week", "--due", "5d"]);
+    donna.json(&["add", "Today", "--due", "today"]);
+    donna.json(&["add", "Late", "--due", "2026-01-01"]);
+
+    let text = donna.text(&["list"], 0).0;
+    let lines: Vec<_> = text.lines().map(|l| l.split("  (").next().unwrap()).collect();
+    let expected = [
+        "NOW",
+        "  task:5  Late",
+        "  task:4  Today",
+        "",
+        "SOON",
+        "  task:3  This week",
+        "",
+        "NEW",
+        "  task:2  Untriaged",
+        "",
+        "LATER  1",
+    ];
+    assert_eq!(lines, expected);
+    assert!(
+        donna
+            .text(&["list", "--all"], 0)
+            .0
+            .ends_with("LATER\n  task:1  Someday  (due in 60 days)\n")
+    );
+    let items = donna.json(&["list"])["items"].clone();
+    assert_eq!(items.as_array().unwrap().len(), 5);
+    assert_eq!(items[4]["reason"], "due in 60 days");
 }

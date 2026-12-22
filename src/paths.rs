@@ -28,7 +28,7 @@ impl Paths {
     }
 
     /// An empty value is an error. A fallback would use the real data by surprise.
-    fn in_home(home: OsString) -> Result<Self> {
+    pub(crate) fn in_home(home: OsString) -> Result<Self> {
         if home.is_empty() {
             bail!("DONNA_HOME is set but empty");
         }
