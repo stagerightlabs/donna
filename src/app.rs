@@ -3,11 +3,41 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use jiff::{Timestamp, Unit};
+use jiff::{Timestamp, Unit, ZonedDateTime};
+use serde::Serialize;
 
-use crate::item::{Item, ItemRef};
+use crate::dates::When;
+use crate::item::{Attention, Item, ItemRef, Progress, Urgency};
 use crate::paths::Paths;
 use crate::store::Store;
+use crate::triage::{Group, Verdict, classify};
+
+/// An item with its group and reason. A finished item has neither.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Entry {
+    #[serde(flatten)]
+    pub item: Item,
+    #[serde(flatten)]
+    pub verdict: Option<Verdict>,
+}
+
+impl Entry {
+    fn new(item: Item, now: &ZonedDateTime) -> Self {
+        let verdict = item.done_at.is_none().then(|| classify(&item, now));
+        Self { item, verdict }
+    }
+
+    pub fn group(&self) -> Option<Group> {
+        self.verdict.as_ref().map(|verdict| verdict.group)
+    }
+}
+
+/// A new deadline, or none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Due {
+    On(When),
+    Clear,
+}
 
 pub struct App {
     store: Store,
@@ -18,32 +48,138 @@ impl App {
         Ok(Self { store: Store::open(&paths.database)? })
     }
 
-    pub fn add(&mut self, title: &str, link: Option<&str>) -> Result<Item> {
+    pub fn add(
+        &mut self,
+        title: &str,
+        link: Option<&str>,
+        due: Option<When>,
+        urgency: Option<Urgency>,
+    ) -> Result<Entry> {
         let title = one_line(title);
         if title.is_empty() {
             bail!("a task needs a title");
         }
         let link = link.map(stored_link).transpose()?;
-        self.store.add_task(&title, link.as_deref(), now()?)
+        let now = ZonedDateTime::now();
+        let created_at = to_second(&now)?;
+        let mut attention = Attention::new(created_at);
+        attention.due = due.map(|when| when.on(now.date())).transpose()?;
+        attention.urgency = urgency;
+        let item = self.store.add_task(&title, link.as_deref(), created_at, &attention)?;
+        Ok(Entry::new(item, &now))
     }
 
-    pub fn list(&self) -> Result<Vec<Item>> {
-        self.store.open_tasks()
+    /// Every open item, snoozed ones too, by group, then deadline, then age.
+    pub fn list(&self) -> Result<Vec<Entry>> {
+        let now = ZonedDateTime::now();
+        let items = self.store.open_tasks()?;
+        let mut entries: Vec<_> = items.into_iter().map(|item| Entry::new(item, &now)).collect();
+        // The sort is stable, and the store returns the oldest first.
+        entries.sort_by_key(|entry| {
+            let due = entry.item.attention.due;
+            (entry.group(), due.is_none(), due)
+        });
+        Ok(entries)
     }
 
-    pub fn show(&self, item_ref: &ItemRef) -> Result<Item> {
-        self.store.task(item_ref)?.with_context(|| format!("{item_ref} does not exist"))
+    /// The items that need attention now.
+    pub fn next(&self) -> Result<Vec<Entry>> {
+        let mut entries = self.list()?;
+        entries.retain(|entry| entry.group() == Some(Group::Now));
+        Ok(entries)
+    }
+
+    pub fn show(&self, item_ref: &ItemRef) -> Result<Entry> {
+        let item = self.store.task(item_ref)?.with_context(|| missing(item_ref))?;
+        Ok(Entry::new(item, &ZonedDateTime::now()))
+    }
+
+    /// A new urgency is a new decision, so it also ends a snooze or a wait.
+    pub fn set(
+        &mut self,
+        item_ref: &ItemRef,
+        urgency: Option<Urgency>,
+        due: Option<Due>,
+    ) -> Result<Entry> {
+        self.change(item_ref, |item, now| {
+            match due {
+                Some(Due::On(when)) => item.attention.due = Some(when.on(now.date())?),
+                Some(Due::Clear) => item.attention.due = None,
+                None => {}
+            }
+            if urgency.is_some() {
+                item.attention.urgency = urgency;
+                item.attention.attention_at = None;
+                item.attention.waiting_on = None;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn snooze(&mut self, item_ref: &ItemRef, when: When) -> Result<Entry> {
+        self.change(item_ref, |item, now| {
+            let back = when.on(now.date())?;
+            if back <= now.date() {
+                bail!("a snooze must end after today");
+            }
+            item.attention.attention_at = Some(back);
+            Ok(())
+        })
+    }
+
+    /// Keeps a snooze, which then says when to follow up.
+    pub fn wait(&mut self, item_ref: &ItemRef, who: &str) -> Result<Entry> {
+        let who = one_line(who);
+        if who.is_empty() {
+            bail!("name a person or event to wait on");
+        }
+        self.change(item_ref, |item, _| {
+            item.attention.waiting_on = Some(who);
+            // Else the item would stay in NOW, and the wait would change nothing.
+            item.attention.urgency = item.attention.urgency.filter(|u| *u != Urgency::Now);
+            Ok(())
+        })
+    }
+
+    /// Ends a snooze or a wait.
+    pub fn start(&mut self, item_ref: &ItemRef) -> Result<Entry> {
+        self.change(item_ref, |item, _| {
+            item.progress = Progress::InProgress;
+            item.attention.attention_at = None;
+            item.attention.waiting_on = None;
+            Ok(())
+        })
+    }
+
+    /// Edits an open item. Any edit also answers a snooze that is over,
+    /// or the item would stay in NOW whatever the edit was.
+    fn change(
+        &mut self,
+        item_ref: &ItemRef,
+        edit: impl FnOnce(&mut Item, &ZonedDateTime) -> Result<()>,
+    ) -> Result<Entry> {
+        let now = ZonedDateTime::now();
+        let item = self.store.update_task(item_ref, |item| {
+            if item.done_at.is_some() {
+                bail!("{item_ref} is already done");
+            }
+            item.attention.attention_at =
+                item.attention.attention_at.filter(|back| *back > now.date());
+            item.attention.last_touched = to_second(&now)?;
+            edit(item, &now)
+        })?;
+        Ok(Entry::new(item.with_context(|| missing(item_ref))?, &now))
     }
 
     /// Returns the item, and false when it was already done.
-    pub fn done(&mut self, item_ref: &ItemRef) -> Result<(Item, bool)> {
-        let changed = self.store.finish_task(item_ref, now()?)?;
+    pub fn done(&mut self, item_ref: &ItemRef) -> Result<(Entry, bool)> {
+        let changed = self.store.finish_task(item_ref, to_second(&ZonedDateTime::now())?)?;
         Ok((self.show(item_ref)?, changed))
     }
 
     /// The files that `open` can show for an item. Fails when there are none.
     pub fn files(&self, item_ref: &ItemRef) -> Result<Vec<PathBuf>> {
-        let link = self.show(item_ref)?.link;
+        let link = self.show(item_ref)?.item.link;
         match (link.as_deref().and_then(linked_file), link) {
             (Some(path), _) => Ok(vec![path]),
             (None, Some(link)) => bail!("{item_ref} links to {link}, which is not a file here"),
@@ -62,8 +198,12 @@ fn linked_file(link: &str) -> Option<PathBuf> {
     (path.is_absolute() && path.is_file()).then_some(path)
 }
 
-fn now() -> Result<Timestamp> {
-    Ok(Timestamp::now().round(Unit::Second)?)
+fn missing(item_ref: &ItemRef) -> String {
+    format!("{item_ref} does not exist")
+}
+
+fn to_second(now: &ZonedDateTime) -> Result<Timestamp> {
+    Ok(now.timestamp().round(Unit::Second)?)
 }
 
 /// Keeps line breaks and terminal escape codes out of the lists that print a title.

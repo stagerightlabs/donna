@@ -3,7 +3,9 @@
 use std::fmt;
 use std::str::FromStr;
 
+use clap::ValueEnum;
 use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Serialize, Serializer};
 
 /// The key of an item, such as `task:12`.
@@ -39,6 +41,51 @@ impl Serialize for ItemRef {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Urgency {
+    Now,
+    Soon,
+    Later,
+}
+
+impl Urgency {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Now => "now",
+            Self::Soon => "soon",
+            Self::Later => "later",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    NotStarted,
+    InProgress,
+    InQa,
+}
+
+/// What Donna knows about an item beyond its source.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Attention {
+    pub due: Option<Date>,
+    /// The day the item should come back. A future day is a snooze.
+    pub attention_at: Option<Date>,
+    pub urgency: Option<Urgency>,
+    /// A person or event.
+    pub waiting_on: Option<String>,
+    pub last_touched: Timestamp,
+}
+
+impl Attention {
+    /// The record of an item that nobody has triaged.
+    pub fn new(last_touched: Timestamp) -> Self {
+        Self { due: None, attention_at: None, urgency: None, waiting_on: None, last_touched }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Item {
     #[serde(rename = "ref")]
@@ -47,7 +94,9 @@ pub struct Item {
     pub link: Option<String>,
     pub created_at: Timestamp,
     pub done_at: Option<Timestamp>,
-    pub last_touched: Timestamp,
+    pub progress: Progress,
+    #[serde(flatten)]
+    pub attention: Attention,
 }
 
 #[cfg(test)]

@@ -2,17 +2,39 @@
 
 A personal triage CLI. One command says what needs attention now, and why.
 
-Donna is at an early stage. Today it keeps personal tasks, and the commands can still change.
+Donna is at an early stage. Today it sorts personal tasks into groups, and the commands can still change.
 
 ```bash
 donna add "Review the plan" --link plan.md   # a link is a row ID, file or URL
-donna list
+donna add "Pay the rent" --due friday        # or today, tomorrow, 3d, 2026-01-31
+donna                                        # what needs attention now
+donna list                                   # everything open, in groups
+donna list --all                             # later and snoozed items too
 donna show task:1
+donna set task:1 --urgency soon              # now, soon or later
+donna snooze task:1 3d                       # hide it, unless its deadline comes first
+donna wait task:1 "Sam"
+donna start task:1
 donna open task:1                            # opens a linked file in the viewer
 donna done task:1
 ```
 
 `1` is a short form of `task:1`. Every command takes `--json`.
+
+## Groups
+
+Each item is in the first group that fits, and the list says why.
+
+| Group | Holds |
+| --- | --- |
+| NOW | Overdue or due by tomorrow, back from a snooze, or marked `now` |
+| WAITING | Waiting on a person or event |
+| STALE | Started or marked `soon`, but untouched for 7 days |
+| SOON | Due within 7 days, marked `soon`, or started |
+| NEW | Not triaged yet |
+| LATER | Everything else, shown only as a count |
+
+A snoozed item is only a count until its day arrives. `donna list --all` prints the later and snoozed items too. A new urgency or `start` ends a snooze or a wait. To follow up on a wait, snooze the item too: it comes back to NOW on that day.
 
 ## Files
 
@@ -35,10 +57,18 @@ When the viewer is not installed, Donna uses `$PAGER`, and with no pager it prin
 
 ```bash
 cargo run                                   # run from source
-cargo test                                  # run the tests
-cargo clippy --all-targets -- -D warnings   # lint
+cargo test --features fixtures              # run the tests
+cargo clippy --all-targets --all-features -- -D warnings   # lint
 cargo fmt                                   # format
 cargo install --path .                      # install `donna` to ~/.cargo/bin
+```
+
+A fresh clone must run `git config core.hooksPath .githooks` to check commit messages.
+
+To try Donna without your own data, fill a folder with invented tasks and export the line that it prints:
+
+```bash
+cargo run --example sandbox --features fixtures -- /tmp/donna-sandbox
 ```
 
 Tests and examples use invented data only. Never commit real tasks, rows or plans.
