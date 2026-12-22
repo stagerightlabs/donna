@@ -1,11 +1,14 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
 use donna::app::App;
+use donna::config::Config;
 use donna::item::{Item, ItemRef};
 use donna::paths::Paths;
+use donna::viewer;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::json;
@@ -38,6 +41,11 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
+    /// Open the file that an item links to
+    Open {
+        #[arg(value_name = "REF")]
+        item_ref: ItemRef,
+    },
     /// Complete a personal task
     Done {
         #[arg(value_name = "REF")]
@@ -64,7 +72,8 @@ fn run(cli: Cli) -> Result<()> {
         write!(out, "{}", Cli::command().render_help())?;
         return Ok(());
     };
-    let mut app = App::open(&Paths::from_env()?)?;
+    let paths = Paths::from_env()?;
+    let mut app = App::open(&paths)?;
 
     match command {
         Command::Add { title, link } => {
@@ -94,6 +103,19 @@ fn run(cli: Cli) -> Result<()> {
                 write_details(&mut out, &item)?;
             }
         }
+        Command::Open { item_ref } => {
+            let files = app.files(&item_ref)?;
+            if cli.json {
+                writeln!(out, "{}", json!({ "ref": item_ref, "paths": files }))?;
+                return Ok(());
+            }
+            let interactive = io::stdin().is_terminal() && out.is_terminal();
+            for file in files {
+                if !(interactive && open_file(&paths, &file)?) {
+                    writeln!(out, "{}", file.display())?;
+                }
+            }
+        }
         Command::Done { item_ref } => {
             let (item, changed) = app.done(&item_ref)?;
             if cli.json {
@@ -105,6 +127,12 @@ fn run(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn open_file(paths: &Paths, file: &Path) -> Result<bool> {
+    let config = Config::load(&paths.config)?;
+    let pager = std::env::var("PAGER").ok();
+    viewer::view(&config.viewer, pager.as_deref(), file)
 }
 
 fn line(item: &Item) -> String {
