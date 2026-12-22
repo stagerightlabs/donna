@@ -14,6 +14,15 @@ pub enum ItemRef {
     Task(i64),
 }
 
+impl ItemRef {
+    /// The form that lists print. The commands accept it too.
+    pub fn short(&self) -> String {
+        match self {
+            Self::Task(id) => id.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for ItemRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -108,6 +117,7 @@ mod tests {
         for text in ["task:12", "12"] {
             assert_eq!(text.parse(), Ok(ItemRef::Task(12)));
         }
+        assert_eq!(ItemRef::Task(12).short().parse(), Ok(ItemRef::Task(12)));
         assert_eq!(ItemRef::Task(12).to_string(), "task:12");
         for text in ["", "task:", "0", "-1", "+1", "ENG-245", "task:1x"] {
             assert!(text.parse::<ItemRef>().is_err(), "{text:?}");

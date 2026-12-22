@@ -9,6 +9,7 @@ pub mod item;
 pub mod paths;
 pub mod print;
 pub mod store;
+pub mod style;
 pub mod terminal;
 pub mod triage;
 pub mod viewer;
