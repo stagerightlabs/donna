@@ -29,6 +29,17 @@ A `↗` means that the item links to a file, folder or URL, and a short row ID s
 
 In a terminal, long titles are cut to fit. A pipe or a file gets whole titles and no color. To turn color off in a terminal, set `NO_COLOR=1`.
 
+## See what you finished
+
+```bash
+donna list --done          # the last 7 days
+donna list --done --all    # everything
+```
+
+`donna` also has a DONE section with the tasks that you finished today. It is not there when there are none.
+
+`donna list --done` groups finished tasks by day, with the newest first. The 7 days include today, and older tasks are only counted. `donna` and `donna list --done` both take `-p` for one project. Deleted tasks are not listed.
+
 ## Add work
 
 ```bash
@@ -188,7 +199,7 @@ Every command except `triage` and `day` takes `--json`. With it, Donna never pro
 donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 ```
 
-`donna list --json` includes the later items, but needs `--all` for the snoozed ones. The JSON can still change.
+`donna today --json` has the open items in `items`, and what was finished today in `done`. `donna list --json` includes the later items, but needs `--all` for the snoozed ones. The JSON can still change.
 
 `donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`.
 

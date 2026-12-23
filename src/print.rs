@@ -3,9 +3,10 @@
 use std::io::{self, Write};
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use crate::app::{Deleted, Entry, Finished, Projects};
+use crate::app::{Deleted, Entry, Finished, History, Projects};
 use crate::item::{Item, Place, Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
@@ -106,7 +107,8 @@ fn quoted(text: &str) -> String {
 }
 
 /// Prints the groups that `shown` accepts, and then a count of each other group.
-/// Expects the entries in group order. When they are all from one project, `project` names it
+/// Finished items have no group, and are always printed, as DONE.
+/// Expects the entries of a group side by side. When they are all from one project, `project` names it
 /// once, above the groups.
 pub fn groups(
     out: &mut impl Write,
@@ -115,7 +117,7 @@ pub fn groups(
     project: Option<&Project>,
     style: Style,
 ) -> io::Result<()> {
-    let is_shown = |entry: &Entry| entry.group().is_some_and(&shown);
+    let is_shown = |entry: &Entry| entry.group().is_none_or(&shown);
     let rows: Vec<_> = entries.iter().filter(|entry| is_shown(entry)).collect();
     let about = if project.is_some() { About::Group } else { About::Everything };
     let columns = Columns::new(&rows, about, style.width);
@@ -125,21 +127,17 @@ pub fn groups(
     let mut first = true;
     let mut counts = Vec::new();
     for entries in entries.chunk_by(|a, b| a.group() == b.group()) {
-        let Some(group) = entries[0].group() else { continue };
-        if !shown(group) {
-            counts.push(format!("{} {}", entries.len(), group.name().to_lowercase()));
+        let group = entries[0].group();
+        let name = group.map_or("DONE", Group::name);
+        if !is_shown(&entries[0]) {
+            counts.push(format!("{} {}", entries.len(), name.to_lowercase()));
             continue;
         }
         if !first {
             write!(out, "\n\n")?;
         }
         first = false;
-        writeln!(
-            out,
-            "  {}  {}\n",
-            style.bold(group.name()),
-            style.dim(&entries.len().to_string())
-        )?;
+        heading(out, name, entries.len(), style)?;
         for entry in entries {
             columns.row(out, entry, style)?;
         }
@@ -151,6 +149,51 @@ pub fn groups(
         writeln!(out, "  {}", style.dim(&counts.join(" · ")))?;
     }
     Ok(())
+}
+
+fn heading(out: &mut impl Write, name: &str, count: usize, style: Style) -> io::Result<()> {
+    writeln!(out, "  {}  {}\n", style.bold(name), style.dim(&count.to_string()))
+}
+
+/// Prints finished items under the day they were finished on, and then counts the older ones.
+pub fn history(
+    out: &mut impl Write,
+    history: &History,
+    project: Option<&Project>,
+    style: Style,
+) -> io::Result<()> {
+    let rows: Vec<_> = history.entries.iter().map(|(_, entry)| entry).collect();
+    let about = if project.is_some() { About::Group } else { About::Everything };
+    let columns = Columns::new(&rows, about, style.width);
+    if let Some(project) = project.filter(|_| !rows.is_empty()) {
+        writeln!(out, "  {}{project}\n", style.dim("Project  "))?;
+    }
+    for (i, entries) in history.entries.chunk_by(|a, b| a.0 == b.0).enumerate() {
+        if i > 0 {
+            write!(out, "\n\n")?;
+        }
+        let name = format!("DONE {}", day_name(entries[0].0, history.today));
+        heading(out, &name, entries.len(), style)?;
+        for (_, entry) in entries {
+            columns.row(out, entry, style)?;
+        }
+    }
+    if history.older > 0 {
+        write!(out, "{}", if rows.is_empty() { "\n" } else { "\n\n" })?;
+        writeln!(out, "  {}", style.dim(&format!("{} older", history.older)))?;
+    }
+    Ok(())
+}
+
+fn day_name(day: Date, today: Date) -> String {
+    if day == today {
+        return "TODAY".into();
+    }
+    if day.tomorrow().is_ok_and(|next| next == today) {
+        return "YESTERDAY".into();
+    }
+    let format = if day.year() == today.year() { "%a %-d %b" } else { "%a %-d %b %Y" };
+    day.strftime(format).to_string().to_uppercase()
 }
 
 /// Prints one project as a single list, in the order of `App::project_list`. The snoozed items
@@ -399,6 +442,17 @@ fn local(time: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_are_named_from_today() {
+        let name = |day: &str| day_name(day.parse().unwrap(), "2027-01-02".parse().unwrap());
+        assert_eq!(name("2027-01-02"), "TODAY");
+        assert_eq!(name("2027-01-01"), "YESTERDAY");
+        assert_eq!(name("2026-12-31"), "THU 31 DEC 2026");
+        // The clock was wrong.
+        assert_eq!(name("2027-01-03"), "SUN 3 JAN");
+    }
+
     use crate::item::{Attention, Item, ItemRef};
     use crate::triage::Verdict;
 

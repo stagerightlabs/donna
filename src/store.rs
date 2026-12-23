@@ -126,6 +126,15 @@ impl Store {
         find_open_tasks(&self.conn)
     }
 
+    /// Finished tasks, the newest first.
+    pub fn finished_tasks(&self) -> Result<Vec<Item>> {
+        let query =
+            format!("{SELECT_TASK} WHERE t.done_at IS NOT NULL ORDER BY t.done_at DESC, t.id DESC");
+        let mut query = self.conn.prepare(&query)?;
+        let items = query.query_map([], read_task)?.collect::<Result<_, _>>()?;
+        Ok(items)
+    }
+
     /// Lets `change` put the open tasks in a new order, inside one write lock.
     /// It must return the ref of each one. Nothing is saved when it fails.
     pub fn reorder(
