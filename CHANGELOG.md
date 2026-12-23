@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 (2026-12-23)
+
+### Features
+
+- **cli:** delete a task ([#15](https://github.com/stagerightlabs/donna/pull/15))
+- **cli:** wait on another task ([#14](https://github.com/stagerightlabs/donna/pull/14))
+- **cli:** change a title or link ([#13](https://github.com/stagerightlabs/donna/pull/13))
+
 ## 0.3.0 (2026-12-23)
 
 ### Features
