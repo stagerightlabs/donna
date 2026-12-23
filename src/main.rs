@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
-use donna::app::{App, Choice, Due, Entry, Filing};
+use donna::app::{App, Changes, Choice, Due, Entry, Filing, Link};
 use donna::config::Config;
 use donna::dates::{DEFAULT_SNOOZE, When};
 use donna::day::day;
@@ -72,7 +72,7 @@ enum Command {
     /// Add a task
     Add {
         title: String,
-        /// A row ID, file or URL that the task is about
+        /// A row ID, file, folder or URL that the task is about
         #[arg(long)]
         link: Option<String>,
         /// The deadline: today, tomorrow, a weekday, 3d or YYYY-MM-DD
@@ -128,11 +128,14 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
-    /// Choose when to do an item, or change its deadline or project
+    /// Choose when to do an item, or change its deadline, project, title or link
     ///
     /// --today, --soon and --later also end a snooze or a wait.
     #[command(group = ArgGroup::new("change")
-        .args(["today", "soon", "later", "due", "no_due", "project", "no_project"])
+        .args([
+            "today", "soon", "later", "due", "no_due", "project", "no_project", "title", "link",
+            "no_link",
+        ])
         .required(true)
         .multiple(true))]
     Set {
@@ -152,6 +155,15 @@ enum Command {
         /// Take it out of its project
         #[arg(long, conflicts_with = "project")]
         no_project: bool,
+        /// Give it a new title
+        #[arg(long)]
+        title: Option<String>,
+        /// Link it to a row ID, a file, a folder or a URL
+        #[arg(long)]
+        link: Option<String>,
+        /// Remove the link
+        #[arg(long, conflicts_with = "link")]
+        no_link: bool,
     },
     /// Hide an item until a day, unless its deadline comes first
     Snooze {
@@ -292,10 +304,22 @@ fn run(mut cli: Cli) -> Result<()> {
                 print::details(&mut out, &entry, style)?;
             }
         }
-        Command::Set { item_ref, flags, due, no_due, project, no_project } => {
+        Command::Set {
+            item_ref,
+            flags,
+            due,
+            no_due,
+            project,
+            no_project,
+            title,
+            link,
+            no_link,
+        } => {
             let due = if no_due { Some(Due::Clear) } else { due.map(Due::On) };
             let filing = if no_project { Some(Filing::Out) } else { project.map(Filing::In) };
-            let entry = app.set(&item_ref, flags.choice(), due, filing)?;
+            let link = if no_link { Some(Link::Clear) } else { link.map(Link::To) };
+            let changes = Changes { choice: flags.choice(), due, filing, title, link };
+            let entry = app.set(&item_ref, changes)?;
             write_result(&mut out, text, "Set", &entry)?;
         }
         Command::Snooze { item_ref, when } => {

@@ -147,7 +147,8 @@ impl Store {
         find_task(&self.conn, item_ref)
     }
 
-    /// Lets `change` edit a task's progress and attention record, inside one write lock.
+    /// Lets `change` edit a task's title, link, progress and attention record, inside one
+    /// write lock.
     /// Nothing is saved when it fails. Returns `None` when the task does not exist.
     pub fn update_task(
         &mut self,
@@ -161,8 +162,8 @@ impl Store {
         };
         change(&mut item)?;
         tx.execute(
-            "UPDATE tasks SET in_progress = ?2 WHERE id = ?1",
-            params![id, item.progress == Progress::InProgress],
+            "UPDATE tasks SET title = ?2, link = ?3, in_progress = ?4 WHERE id = ?1",
+            params![id, item.title, item.link, item.progress == Progress::InProgress],
         )?;
         save_attention(&tx, item_ref, &item.attention)?;
         tx.commit()?;
@@ -439,12 +440,15 @@ mod tests {
             position: Some(1),
         };
         let updated = store.update_task(&added.item_ref, |item| {
+            item.title = "renamed".into();
+            item.link = Some("ENG-1".into());
             item.progress = Progress::InProgress;
             item.attention = full.clone();
             Ok(())
         });
         let updated = updated.unwrap().unwrap();
         assert_eq!((&updated.attention, updated.progress), (&full, Progress::InProgress));
+        assert_eq!((updated.title.as_str(), updated.link.as_deref()), ("renamed", Some("ENG-1")));
         assert_eq!(store.task(&added.item_ref).unwrap().unwrap(), updated);
 
         let failed = store.update_task(&added.item_ref, |item| {

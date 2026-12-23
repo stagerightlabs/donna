@@ -117,9 +117,9 @@ fn ask(
         writeln!(out, "\n  {}\n", keys(style))?;
         out.flush()?;
         let (result, saved) = match input.key()? {
-            Key::Char('t') => ("Set", app.set(item_ref, Some(Choice::Today), None, None)),
-            Key::Char('s') => ("Set", app.set(item_ref, Some(Choice::Soon), None, None)),
-            Key::Char('l') => ("Set", app.set(item_ref, Some(Choice::Later), None, None)),
+            Key::Char('t') => ("Set", app.choose(item_ref, Choice::Today)),
+            Key::Char('s') => ("Set", app.choose(item_ref, Choice::Soon)),
+            Key::Char('l') => ("Set", app.choose(item_ref, Choice::Later)),
             Key::Char('z') => {
                 let prompt =
                     format!("  Until (tomorrow, friday, 3d, YYYY-MM-DD) [{DEFAULT_SNOOZE}]: ");

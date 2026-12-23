@@ -276,7 +276,7 @@ impl Title {
 }
 
 /// A row ID such as `ENG-245` is short enough to print in a list.
-fn is_row_id(link: &str) -> bool {
+pub(crate) fn is_row_id(link: &str) -> bool {
     link.len() <= MAX_ROW_ID
         && link.split_once('-').is_some_and(|(prefix, number)| {
             prefix.starts_with(|c: char| c.is_ascii_uppercase())

@@ -12,6 +12,7 @@ use crate::dates::When;
 use crate::day::is_leftover;
 use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
 use crate::paths::Paths;
+use crate::print::is_row_id;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
 use crate::walk::needs_triage;
@@ -109,6 +110,23 @@ impl Filing {
     }
 }
 
+/// A new link, or none.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Link {
+    To(String),
+    Clear,
+}
+
+/// What `set` changes about an item. Anything that is `None` stays as it is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Changes {
+    pub choice: Option<Choice>,
+    pub due: Option<Due>,
+    pub filing: Option<Filing>,
+    pub title: Option<String>,
+    pub link: Option<Link>,
+}
+
 pub struct App {
     store: Store,
 }
@@ -126,10 +144,7 @@ impl App {
         choice: Option<Choice>,
         project: Option<Project>,
     ) -> Result<Entry> {
-        let title = one_line(title);
-        if title.is_empty() {
-            bail!("a task needs a title");
-        }
+        let title = stored_title(title)?;
         let link = link.map(stored_link).transpose()?;
         let now = ZonedDateTime::now();
         let created_at = to_second(&now)?;
@@ -275,21 +290,36 @@ impl App {
         Ok(Entry::new(item, &ZonedDateTime::now()))
     }
 
-    /// A new choice is a new decision, so it also ends a snooze or a wait.
-    pub fn set(
-        &mut self,
-        item_ref: &ItemRef,
-        choice: Option<Choice>,
-        due: Option<Due>,
-        filing: Option<Filing>,
-    ) -> Result<Entry> {
-        if let (None, None, Some(filing)) = (choice, due, &filing) {
-            return self.file(item_ref, filing.clone());
-        }
-        self.change(item_ref, |item, now| {
+    /// A new choice is a new decision, so it also ends a snooze or a wait. A new title, link
+    /// or project is not a decision about when to do the item, so on its own it does not
+    /// touch the item: a stale one stays stale, and a snooze that is over stays in TODAY.
+    pub fn set(&mut self, item_ref: &ItemRef, changes: Changes) -> Result<Entry> {
+        let Changes { choice, due, filing, title, link } = changes;
+        let title = title.map(|title| stored_title(&title)).transpose()?;
+        let link = match link {
+            Some(Link::To(link)) => Some(Some(stored_link(&link)?)),
+            Some(Link::Clear) => Some(None),
+            None => None,
+        };
+        let describe = |item: &mut Item| {
+            if let Some(title) = title {
+                item.title = title;
+            }
+            if let Some(link) = link {
+                item.link = link;
+            }
             if let Some(filing) = filing {
                 filing.apply(&mut item.attention);
             }
+        };
+        if choice.is_none() && due.is_none() {
+            return self.edit(item_ref, |item, _| {
+                describe(item);
+                Ok(())
+            });
+        }
+        self.change(item_ref, |item, now| {
+            describe(item);
             match due {
                 Some(Due::On(when)) => item.attention.due = Some(when.on(now.date())?),
                 Some(Due::Clear) => item.attention.due = None,
@@ -304,13 +334,14 @@ impl App {
         })
     }
 
-    /// Changes only the project. That is not a decision about when to do the item,
-    /// so a stale item stays stale, and a snooze that is over stays in TODAY.
+    /// Changes only when to do an item.
+    pub fn choose(&mut self, item_ref: &ItemRef, choice: Choice) -> Result<Entry> {
+        self.set(item_ref, Changes { choice: Some(choice), ..Changes::default() })
+    }
+
+    /// Changes only the project.
     pub fn file(&mut self, item_ref: &ItemRef, filing: Filing) -> Result<Entry> {
-        self.edit(item_ref, |item, _| {
-            filing.apply(&mut item.attention);
-            Ok(())
-        })
+        self.set(item_ref, Changes { filing: Some(filing), ..Changes::default() })
     }
 
     pub fn snooze(&mut self, item_ref: &ItemRef, when: When) -> Result<Entry> {
@@ -450,14 +481,23 @@ pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A link is plain text, except that the path of a file becomes absolute.
-/// Otherwise it would work only from the folder where the task was added.
+fn stored_title(title: &str) -> Result<String> {
+    let title = one_line(title);
+    if title.is_empty() {
+        bail!("a task needs a title");
+    }
+    Ok(title)
+}
+
+/// A link is plain text, except that the path of a file or folder becomes absolute.
+/// Otherwise it would work only from the folder where the command ran.
+/// A row ID is never a path, even when a folder here has the same name.
 fn stored_link(link: &str) -> Result<String> {
     let link = link.trim();
     if link.is_empty() || link.contains(char::is_control) {
         bail!("a link must be one line of text");
     }
-    if Path::new(link).is_file() {
+    if !is_row_id(link) && Path::new(link).exists() {
         let path = std::path::absolute(link)?;
         return Ok(path.to_str().context("the path is not valid UTF-8")?.to_owned());
     }
@@ -476,12 +516,14 @@ mod tests {
     }
 
     #[test]
-    fn links_stay_as_typed_unless_they_are_files() {
+    fn links_stay_as_typed_unless_they_are_paths() {
         for link in ["ENG-245", "https://example.test/a?b=c", "missing/plan.md"] {
             assert_eq!(stored_link(link).unwrap(), link);
         }
         let file = stored_link("Cargo.toml").unwrap();
         assert!(Path::new(&file).is_absolute() && file.ends_with("/Cargo.toml"), "{file}");
+        let folder = stored_link("src").unwrap();
+        assert!(Path::new(&folder).is_absolute() && folder.ends_with("/src"), "{folder}");
         assert!(stored_link(" ").is_err());
         assert!(stored_link("a\nb").is_err());
     }

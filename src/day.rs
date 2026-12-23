@@ -112,7 +112,7 @@ fn add(
             writeln!(out, "  {} is already in TODAY", entry.item.item_ref)?;
             continue;
         }
-        match app.set(&entry.item.item_ref, Some(Choice::Today), None, None) {
+        match app.choose(&entry.item.item_ref, Choice::Today) {
             Ok(entry) => {
                 write!(out, "  ")?;
                 print::result(out, "Added", &entry, style.indented(2))?;

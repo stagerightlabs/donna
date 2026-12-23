@@ -25,7 +25,7 @@ Work that you planned and did not finish stays in TODAY, with a reason such as "
 
 The last line counts the open items that are not printed. For `donna list`, those are the later and snoozed ones, and `donna list --all` prints them too.
 
-A `↗` means that the item links to a file or URL, and a short row ID such as `ENG-245` is printed. `donna show 3` prints any link in full.
+A `↗` means that the item links to a file, folder or URL, and a short row ID such as `ENG-245` is printed. `donna show 3` prints any link in full.
 
 In a terminal, long titles are cut to fit. A pipe or a file gets whole titles and no color. To turn color off in a terminal, set `NO_COLOR=1`.
 
@@ -40,11 +40,21 @@ donna add "Review the plan" --soon --link plan.md
 
 A task with a deadline, `--today`, `--soon` or `--later` is already triaged. Any other task starts in NEW.
 
-A link is a row ID, a file or a URL. `donna open 3` shows a linked file in your viewer. For any other link, use `donna show 3`.
+A link is a row ID, a file, a folder or a URL. The path of a file or folder that exists is saved in full, so it works from anywhere. `donna open 3` shows a linked file in your viewer. For any other link, use `donna show 3`.
 
 A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a date such as `2027-01-31`. A weekday is always after today, so `friday` on a Friday is a week away.
 
 Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type either form.
+
+## Correct a task
+
+```bash
+donna set 3 --title "Call the new printer"
+donna set 3 --link ~/plans/new-name/plan.md    # after a file moved, for example
+donna set 3 --no-link                          # remove the link
+```
+
+These work on open tasks only. A new title or link does not count as working on the task: a stale task stays in STALE, and a snooze or a wait goes on.
 
 ## Start the day
 
