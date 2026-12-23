@@ -46,8 +46,9 @@ fn a_task_goes_from_added_to_done() {
     assert_eq!(donna.json(&["show", "1"]), added);
     assert!(donna.text(&["show", "task:1"], 0).0.contains("Link     ENG-245"));
 
-    let done = donna.json(&["done", "task:1"]);
+    let mut done = donna.json(&["done", "task:1"]);
     assert!(done["done_at"].is_string());
+    assert_eq!(done.as_object_mut().unwrap().remove("released"), Some(serde_json::json!([])));
     assert!(donna.text(&["done", "task:1"], 0).0.starts_with("Already done"));
     assert_eq!(donna.json(&["show", "task:1"]), done);
 
@@ -161,6 +162,75 @@ fn each_decision_replaces_the_one_before() {
 }
 
 /// Edits the database, for states that take days to reach.
+#[test]
+fn a_finished_task_releases_what_waits_on_it() {
+    let donna = Donna::new();
+    donna.json(&["add", "Buy paint", "--link", "ENG-1"]);
+    for title in ["Paint the gate", "Oil the gate", "Plant the hedge", "Hang the sign"] {
+        donna.json(&["add", title, "--soon"]);
+    }
+    let is = |args: &[&str], group: &str, reason: &str| {
+        let entry = donna.json(args);
+        assert_eq!((&entry["group"], &entry["reason"]), (&group.into(), &reason.into()));
+    };
+    // A bare number is saved as a ref. A row ID stays as typed.
+    is(&["wait", "2", "1"], "waiting", "waiting on task:1");
+    is(&["wait", "3", "ENG-1"], "waiting", "waiting on ENG-1");
+    is(&["wait", "4", "task:2"], "waiting", "waiting on task:2");
+    donna.json(&["wait", "5", "1"]);
+    donna.json(&["snooze", "5", "2d"]);
+
+    for (args, error) in [
+        (["wait", "2", "2"], "can't wait on itself"),
+        (["wait", "2", "9"], "task:9 does not exist"),
+        (["wait", "1", "4"], "task:4 already waits on task:1"),
+    ] {
+        assert!(donna.text(&args, 1).1.contains(error), "{args:?}");
+    }
+
+    let expected = "Done 1  Buy paint  ENG-1\n\
+                    Ready 2  Paint the gate  → TODAY, task:1 is done\n\
+                    Ready 3  Oil the gate  → TODAY, ENG-1 is done\n\
+                    Ready 5  Hang the sign  → SNOOZED, for 2 days\n";
+    assert_eq!(donna.text(&["done", "1"], 0).0, expected);
+    // Only the first time.
+    assert_eq!(donna.json(&["done", "1"])["released"], serde_json::json!([]));
+    assert_eq!(donna.json(&["show", "4"])["group"], "waiting");
+    assert!(donna.text(&["wait", "4", "ENG-1"], 1).1.contains("task:1 is already done"));
+    assert!(donna.text(&["wait", "1", "2"], 1).1.contains("task:1 is already done"));
+
+    // A new title does not answer it, and a new deadline does.
+    is(&["set", "2", "--title", "Paint it"], "today", "task:1 is done");
+    is(&["set", "2", "--due", "30d"], "soon", "marked soon");
+    assert!(donna.json(&["show", "2"])["waiting_on"].is_null());
+    let released = donna.json(&["done", "2"])["released"].clone();
+    assert_eq!((released.as_array().unwrap().len(), &released[0]["ref"]), (1, &"task:4".into()));
+}
+
+#[test]
+fn a_wait_that_nothing_ends_gives_a_warning() {
+    let donna = Donna::new();
+    for (title, link) in [("a", "ENG-1"), ("b", "ENG-2"), ("c", "ENG-2"), ("d", "ENG-4")] {
+        donna.json(&["add", title, "--link", link]);
+    }
+    for (who, saved, warning) in [
+        ("ENG-9", "ENG-9", "no other task links to ENG-9"),
+        ("ENG-4", "ENG-4", "no other task links to ENG-4"),
+        ("ENG-2", "ENG-2", "several open tasks link to ENG-2"),
+        ("eng-2", "ENG-2", "donna wait 4 <number>"),
+        ("eng-1", "ENG-1", ""),
+        ("1", "task:1", ""),
+        ("covid-19", "covid-19", ""),
+        ("Sam", "Sam", ""),
+    ] {
+        // The JSON on stdout stays whole.
+        let (stdout, stderr) = donna.text(&["wait", "4", who, "--json"], 0);
+        let entry: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(entry["waiting_on"], saved);
+        assert!(stderr.contains(warning) && stderr.is_empty() == warning.is_empty(), "{stderr}");
+    }
+}
+
 fn set_attention(donna: &Donna, assignment: &str) {
     let database = rusqlite::Connection::open(donna.home.path().join("donna.db")).unwrap();
     database.execute(&format!("UPDATE attention SET {assignment}"), []).unwrap();

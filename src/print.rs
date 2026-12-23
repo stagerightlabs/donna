@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::app::{Entry, Projects};
+use crate::app::{Entry, Finished, Projects};
 use crate::item::{Place, Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
@@ -38,6 +38,23 @@ pub fn result(out: &mut impl Write, result: &str, entry: &Entry, style: Style) -
     });
     let title = title.cut(room).styled(style);
     writeln!(out, "{start}{title}{arrow}{}{note}", style.bold(group))
+}
+
+/// Says what `done` did, with a line for each item that can go on now.
+/// Each line starts with `indent` spaces, which `style` leaves room for.
+pub fn finished(
+    out: &mut impl Write,
+    done: &Finished,
+    indent: usize,
+    style: Style,
+) -> io::Result<()> {
+    write!(out, "{:indent$}", "")?;
+    result(out, if done.changed { "Done" } else { "Already done" }, &done.entry, style)?;
+    for entry in &done.released {
+        write!(out, "{:indent$}", "")?;
+        result(out, "Ready", entry, style)?;
+    }
+    Ok(())
 }
 
 /// Prints the groups that `shown` accepts, and then a count of each other group.

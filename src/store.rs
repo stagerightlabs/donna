@@ -10,6 +10,7 @@ use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::backup::{AttentionRecord, Backup, TaskRecord};
+use crate::blockers::{Blockers, TaskState};
 use crate::item::{Attention, Item, ItemRef, Progress, Project, Urgency};
 
 /// Migration N takes the database from version N to N + 1. Only add to the end.
@@ -186,6 +187,23 @@ impl Store {
         }
         tx.commit()?;
         Ok(changed == 1)
+    }
+
+    /// What waits need to know about every task, from the oldest to the newest.
+    pub fn blockers(&self) -> Result<Blockers> {
+        let mut query = self.conn.prepare(
+            "SELECT t.id, t.link, a.waiting_on, t.done_at IS NOT NULL
+             FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id ORDER BY t.id",
+        )?;
+        let tasks = query.query_map([], |row| {
+            Ok(TaskState {
+                item_ref: ItemRef::Task(row.get(0)?),
+                link: row.get(1)?,
+                waiting_on: row.get(2)?,
+                is_done: row.get(3)?,
+            })
+        })?;
+        Ok(Blockers::new(tasks.collect::<Result<_, _>>()?))
     }
 
     /// The names of the projects, in order. Finished tasks count only when `all` is set.

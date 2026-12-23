@@ -8,6 +8,7 @@ use jiff::{Timestamp, Unit, ZonedDateTime};
 use serde::Serialize;
 
 use crate::backup::Backup;
+use crate::blockers::Blockers;
 use crate::dates::When;
 use crate::day::is_leftover;
 use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
@@ -29,8 +30,9 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn new(item: Item, now: &ZonedDateTime) -> Self {
-        let verdict = item.done_at.is_none().then(|| classify(&item, now));
+    fn new(item: Item, blockers: &Blockers, now: &ZonedDateTime) -> Self {
+        let released = blockers.has_released(&item);
+        let verdict = item.done_at.is_none().then(|| classify(&item, released, now));
         Self { item, verdict, priority: None }
     }
 
@@ -49,6 +51,18 @@ impl Entry {
             }
         }
     }
+}
+
+/// What `done` did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Finished {
+    #[serde(flatten)]
+    pub entry: Entry,
+    /// False when it was already done.
+    #[serde(skip)]
+    pub changed: bool,
+    /// The items that waited on it.
+    pub released: Vec<Entry>,
 }
 
 /// How much open work each project has.
@@ -155,7 +169,7 @@ impl App {
             choice.apply(&mut attention, now.date());
         }
         let item = self.store.add_task(&title, link.as_deref(), created_at, &attention)?;
-        Ok(Entry::new(item, &now))
+        Ok(Entry::new(item, &self.store.blockers()?, &now))
     }
 
     /// Every open item in the shared order, snoozed ones too, with the numbers of TODAY.
@@ -168,7 +182,9 @@ impl App {
         let now = ZonedDateTime::now();
         let mut items = self.store.open_tasks()?;
         items.retain(|item| project.is_none() || item.attention.project.as_ref() == project);
-        let mut entries: Vec<_> = items.into_iter().map(|item| Entry::new(item, &now)).collect();
+        let blockers = self.store.blockers()?;
+        let entries = items.into_iter().map(|item| Entry::new(item, &blockers, &now));
+        let mut entries: Vec<_> = entries.collect();
         let numbered = entries.iter_mut().filter(|entry| entry.has_place(project));
         for (entry, number) in numbered.zip(1..) {
             entry.priority = Some(number);
@@ -217,9 +233,10 @@ impl App {
             bail!("{item_ref} is already done");
         }
         let now = ZonedDateTime::now();
+        let blockers = self.store.blockers()?;
         self.store.reorder(|items| {
             let mut entries: Vec<_> =
-                items.into_iter().map(|item| Entry::new(item, &now)).collect();
+                items.into_iter().map(|item| Entry::new(item, &blockers, &now)).collect();
             let from = entries.iter().position(|entry| entry.item.item_ref == *item_ref);
             let from = from.with_context(|| missing(item_ref))?;
             if !entries[from].has_place(project) {
@@ -287,7 +304,7 @@ impl App {
 
     pub fn show(&self, item_ref: &ItemRef) -> Result<Entry> {
         let item = self.store.task(item_ref)?.with_context(|| missing(item_ref))?;
-        Ok(Entry::new(item, &ZonedDateTime::now()))
+        Ok(Entry::new(item, &self.store.blockers()?, &ZonedDateTime::now()))
     }
 
     /// A new choice is a new decision, so it also ends a snooze or a wait. A new title, link
@@ -356,18 +373,54 @@ impl App {
         })
     }
 
+    /// Waits on a person or event, or on a task: `3`, `task:3`, or the row ID it links to.
     /// Keeps a snooze, which then says when to follow up.
     pub fn wait(&mut self, item_ref: &ItemRef, who: &str) -> Result<Entry> {
         let who = one_line(who);
         if who.is_empty() {
-            bail!("name a person or event to wait on");
+            bail!("name a person, an event or a task to wait on");
         }
+        let who = self.check_blocker(item_ref, who)?;
         self.change(item_ref, |item, _| {
             item.attention.waiting_on = Some(who);
             // Else the item would stay in TODAY, and the wait would change nothing.
             item.attention.planned_for = None;
             Ok(())
         })
+    }
+
+    /// Why the wait of an item will never end by itself, when that could be a surprise.
+    pub fn wait_warning(&self, item: &Item) -> Result<Option<String>> {
+        Ok(self.store.blockers()?.warning(item))
+    }
+
+    /// Returns the text to save for a wait. Refuses a task that could never release the item.
+    fn check_blocker(&self, item_ref: &ItemRef, who: String) -> Result<String> {
+        let blockers = self.store.blockers()?;
+        if blockers.get(item_ref).is_some_and(|task| task.is_done) {
+            bail!("{item_ref} is already done");
+        }
+        let (who, blocker) = match who.parse::<ItemRef>() {
+            Ok(blocker) if blocker == *item_ref => bail!("{item_ref} can't wait on itself"),
+            Ok(blocker) => {
+                let task = blockers.get(&blocker).with_context(|| missing(&blocker))?;
+                (blocker.to_string(), Some(task))
+            }
+            Err(_) => {
+                let who = blockers.row_id(&who).unwrap_or(who);
+                let task = blockers.find(item_ref, &who);
+                (who, task)
+            }
+        };
+        if let Some(task) = blocker {
+            if task.is_done {
+                bail!("{} is already done", task.item_ref);
+            }
+            if blockers.waits_on(task, item_ref) {
+                bail!("{} already waits on {item_ref}", task.item_ref);
+            }
+        }
+        Ok(who)
     }
 
     /// Ends a snooze or a wait. An item planned for a day keeps it.
@@ -380,14 +433,18 @@ impl App {
         })
     }
 
-    /// Edits an open item, and marks it as touched. This also answers a snooze that is over,
-    /// or the item would stay in TODAY whatever the edit was.
+    /// Edits an open item, and marks it as touched. This also answers a snooze or a wait that is
+    /// over, or the item would stay in TODAY whatever the edit was.
     fn change(
         &mut self,
         item_ref: &ItemRef,
         change: impl FnOnce(&mut Item, &ZonedDateTime) -> Result<()>,
     ) -> Result<Entry> {
+        let blockers = self.store.blockers()?;
         self.edit(item_ref, |item, now| {
+            if blockers.has_released(item) {
+                item.attention.waiting_on = None;
+            }
             item.attention.attention_at =
                 item.attention.attention_at.filter(|back| *back > now.date());
             item.attention.last_touched = to_second(now)?;
@@ -408,13 +465,25 @@ impl App {
             }
             edit(item, &now)
         })?;
-        Ok(Entry::new(item.with_context(|| missing(item_ref))?, &now))
+        let item = item.with_context(|| missing(item_ref))?;
+        Ok(Entry::new(item, &self.store.blockers()?, &now))
     }
 
-    /// Returns the item, and false when it was already done.
-    pub fn done(&mut self, item_ref: &ItemRef) -> Result<(Entry, bool)> {
+    pub fn done(&mut self, item_ref: &ItemRef) -> Result<Finished> {
+        let before = self.released()?;
         let changed = self.store.finish_task(item_ref, to_second(&ZonedDateTime::now())?)?;
-        Ok((self.show(item_ref)?, changed))
+        let entry = self.show(item_ref)?;
+        let mut released = self.released()?;
+        released.retain(|entry| before.iter().all(|old| old.item.item_ref != entry.item.item_ref));
+        Ok(Finished { entry, changed, released })
+    }
+
+    /// The open items that wait on a task that is done, snoozed ones too.
+    fn released(&self) -> Result<Vec<Entry>> {
+        let blockers = self.store.blockers()?;
+        let mut entries = self.in_order(None)?;
+        entries.retain(|entry| blockers.has_released(&entry.item));
+        Ok(entries)
     }
 
     /// Everything in the database, finished tasks too.
