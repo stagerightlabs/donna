@@ -12,7 +12,7 @@ donna triage       # sort new and stale items, one key each
 donna done 1
 ```
 
-See [Using Donna](docs/usage.md) for the groups, snoozing, triage and scripts.
+See [Using Donna](docs/usage.md) for the groups, snoozing, triage and scripts, and [Your Data](docs/data.md) to back up, restore or wipe your tasks.
 
 ## Install
 

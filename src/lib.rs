@@ -1,6 +1,7 @@
 //! Donna's logic. `main.rs` only parses arguments and prints results.
 
 pub mod app;
+pub mod backup;
 pub mod config;
 pub mod dates;
 #[cfg(any(test, feature = "fixtures"))]

@@ -1,8 +1,8 @@
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
 use donna::app::{App, Choice, Due, Entry};
@@ -133,6 +133,13 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
+    /// Print every task as JSON, for a backup
+    Export,
+    /// Restore an export, when there are no tasks yet
+    Import {
+        /// A file from `donna export`, or - for stdin
+        file: PathBuf,
+    },
 }
 
 /// Exit codes: 0 success, 1 failure, 2 bad usage (from clap).
@@ -243,8 +250,31 @@ fn run(cli: Cli) -> Result<()> {
             let result = if changed { "Done" } else { "Already done" };
             write_result(&mut out, text, result, &entry)?;
         }
+        Command::Export => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&app.export()?)?)?;
+            // Else a full disk could go unnoticed.
+            out.flush()?;
+        }
+        Command::Import { file } => {
+            let count = app
+                .import(&read_input(&file)?)
+                .with_context(|| format!("could not import {}", file.display()))?;
+            if cli.json {
+                writeln!(out, "{}", json!({ "imported": count }))?;
+            } else {
+                writeln!(out, "Imported {count} {}", if count == 1 { "task" } else { "tasks" })?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Reads a file, or stdin for `-`.
+fn read_input(file: &Path) -> Result<String> {
+    if file == Path::new("-") {
+        return io::read_to_string(io::stdin()).context("could not read stdin");
+    }
+    std::fs::read_to_string(file).with_context(|| format!("could not read {}", file.display()))
 }
 
 fn open_file(paths: &Paths, file: &Path) -> Result<bool> {

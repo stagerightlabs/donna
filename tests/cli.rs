@@ -256,3 +256,63 @@ fn triage_refuses_to_run_without_a_terminal() {
     assert!(donna.text(&["triage"], 1).1.contains("needs a terminal"));
     donna.text(&["triage", "--json"], 2);
 }
+
+#[test]
+fn an_export_moves_everything_to_another_home() {
+    let (old, new) = (Donna::new(), Donna::new());
+    old.json(&["add", "Oil the gate", "--today", "--link", "ENG-245"]);
+    old.json(&["add", "Paint the shed"]);
+    old.json(&["snooze", "2", "3d"]);
+    old.json(&["add", "Water the plants"]);
+    old.json(&["done", "3"]);
+
+    let (export, _) = old.text(&["export"], 0);
+    let file = new.home.path().join("backup.json");
+    std::fs::write(&file, &export).unwrap();
+    assert_eq!(new.text(&["import", "backup.json"], 0).0, "Imported 3 tasks\n");
+    let all = ["list", "--all"];
+    assert_eq!(new.json(&all), old.json(&all));
+    assert_eq!(new.json(&["show", "3"]), old.json(&["show", "3"]));
+
+    let error = new.text(&["import", "backup.json"], 1).1;
+    assert!(error.contains("needs an empty database") && error.contains("donna.db"), "{error}");
+    assert_eq!(new.json(&all), old.json(&all));
+    assert_eq!(new.json(&["add", "One more"])["ref"], "task:4");
+
+    let piped = Donna::new();
+    let output = piped.command(&["import", "-", "--json"]).write_stdin(export).assert().success();
+    assert_eq!(output.get_output().stdout, b"{\"imported\":3}\n");
+}
+
+#[test]
+fn a_bad_import_changes_nothing() {
+    let donna = Donna::new();
+    let good = include_str!("data/export-v1.json");
+    let newer = good.replace("\"format\": 1", "\"format\": 99");
+    for (text, expected) in
+        [(&good[..good.len() / 2], "not a complete Donna export"), (&newer, "from a newer Donna")]
+    {
+        std::fs::write(donna.home.path().join("bad.json"), text).unwrap();
+        let error = donna.text(&["import", "bad.json"], 1).1;
+        assert!(error.contains("bad.json") && error.contains(expected), "{error}");
+    }
+    assert!(donna.text(&["import", "missing.json"], 1).1.contains("could not read missing.json"));
+    assert_eq!(donna.text(&["list", "--all"], 0).0, "  Nothing is open.\n");
+}
+
+/// When this fails because the fields changed, raise the format and convert the old one.
+/// Keep the file: Donna must always be able to import it.
+#[test]
+fn the_first_export_format_still_works() {
+    let donna = Donna::new();
+    let original = include_str!("data/export-v1.json");
+    donna.command(&["import", "-"]).write_stdin(original).assert().success();
+    let mut exported = donna.json(&["export"]);
+    let mut original: Value = serde_json::from_str(original).unwrap();
+    for field in ["donna_version", "exported_at"] {
+        assert!(exported[field].is_string());
+        exported[field] = Value::Null;
+        original[field] = Value::Null;
+    }
+    assert_eq!(exported, original);
+}
