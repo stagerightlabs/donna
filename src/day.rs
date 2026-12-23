@@ -54,7 +54,7 @@ fn clear(
         write!(out, "\n\n")?;
         return Ok(true);
     }
-    let about = "You planned these for an earlier day, or they\n\
+    let about = "You planned these for a previous day, or they\n\
                  are back from a snooze. Press a key for each.";
     heading(out, 1, name, about, style)?;
     writeln!(out)?;

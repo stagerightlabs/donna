@@ -129,6 +129,8 @@ fn ask(
                 ("Snoozed", when.and_then(|when| app.snooze(item_ref, when)))
             }
             Key::Char('w') => {
+                writeln!(out, "  Type the person or event you are waiting for,")?;
+                writeln!(out, "  such as: Sam, or the delivery. Escape goes back.\n")?;
                 let Some(who) = input.line(out, "  Waiting on: ")? else { continue };
                 ("Waiting", app.wait(item_ref, &who))
             }
@@ -268,7 +270,7 @@ mod tests {
         app.add("a", None, None, None, None).unwrap();
         let lines = [Some("someday"), Some("today"), None, Some(" "), Some("Sam")];
         let text = run(&mut app, "zzzww", &lines);
-        for message in ["expected today", "after today", "name a person"] {
+        for message in ["expected today", "after today", "such as: Sam", "name a person"] {
             assert!(text.contains(message), "{message}: {text}");
         }
         assert_eq!(reason(&app, 1), "waiting on Sam");

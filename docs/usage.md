@@ -13,7 +13,7 @@ Each item is in the first group that fits. The number with a period, such as `19
 
 | Group | Holds |
 | --- | --- |
-| TODAY | Planned for today, left over from an earlier day, due today, overdue, or back from a snooze |
+| TODAY | Planned for today, left over from a previous day, due today, overdue, or back from a snooze |
 | WAITING | Waiting on a person or event |
 | STALE | Started or marked `soon`, but untouched for 7 days |
 | SOON | Due within 7 days, marked `soon`, or started |
@@ -50,7 +50,7 @@ Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type 
 
 `donna day` plans the day in three short steps. Each one says what it is for and what to type.
 
-1. **Clear what is left over.** It asks about each task that you planned for an earlier day, and each one that is back from a snooze. The keys are the same as in [triage](#triage). A task that is overdue or due today is not asked about, because it stays in TODAY anyway.
+1. **Clear what is left over.** It asks about each task that you planned for a previous day, and each one that is back from a snooze. The keys are the same as in [triage](#triage). A task that is overdue or due today is not asked about, because it stays in TODAY anyway.
 2. **Add tasks.** It prints TODAY and SOON. Type the numbers of the tasks to add, such as `4 12`, or press Enter for none. The number of any other open task works too.
 3. **Put them in order.** Type moves such as `4 p1`, and press Enter when the order is right.
 
