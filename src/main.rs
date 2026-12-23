@@ -197,6 +197,13 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
+    /// Remove a task for good, such as one that was added by mistake
+    ///
+    /// For work that is finished, use `done`.
+    Delete {
+        #[arg(value_name = "REF")]
+        item_ref: ItemRef,
+    },
     /// Print every task as JSON, for a backup
     Export,
     /// Restore an export, when there are no tasks yet
@@ -358,6 +365,17 @@ fn run(mut cli: Cli) -> Result<()> {
             match text {
                 Some(style) => print::finished(&mut out, &finished, 0, style)?,
                 None => writeln!(out, "{}", json!(finished))?,
+            }
+        }
+        Command::Delete { item_ref } => {
+            let deleted = app.delete(&item_ref)?;
+            match text {
+                Some(style) => print::deleted(&mut out, &deleted, style)?,
+                None => writeln!(out, "{}", json!(deleted))?,
+            }
+            out.flush()?;
+            for warning in &deleted.warnings {
+                eprintln!("donna: warning: {warning}");
             }
         }
         Command::Export => {

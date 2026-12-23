@@ -10,7 +10,7 @@ use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::backup::{AttentionRecord, Backup, TaskRecord};
-use crate::blockers::{Blockers, TaskState};
+use crate::blockers::{Blockers, TaskState, saved_ref};
 use crate::item::{Attention, Item, ItemRef, Progress, Project, Urgency};
 
 /// Migration N takes the database from version N to N + 1. Only add to the end.
@@ -189,6 +189,16 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Removes a task and its attention record. Returns false when the task does not exist.
+    pub fn delete_task(&mut self, item_ref: &ItemRef) -> Result<bool> {
+        let ItemRef::Task(id) = item_ref;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM attention WHERE ref = ?1", [item_ref.to_string()])?;
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
     /// What waits need to know about every task, from the oldest to the newest.
     pub fn blockers(&self) -> Result<Blockers> {
         let mut query = self.conn.prepare(
@@ -280,6 +290,11 @@ impl Store {
         }
         for record in &backup.attention {
             save_attention(&tx, &record.item_ref, &record.attention())?;
+        }
+        // A wait can name a deleted task. A new task must not get that number.
+        let waits = backup.attention.iter().filter_map(|record| record.waiting_on.as_deref());
+        if let Some(ItemRef::Task(id)) = waits.filter_map(saved_ref).max() {
+            tx.execute("UPDATE sqlite_sequence SET seq = max(seq, ?1) WHERE name = 'tasks'", [id])?;
         }
         tx.commit()?;
         Ok(())

@@ -13,6 +13,13 @@ pub struct TaskState {
     pub is_done: bool,
 }
 
+/// How a wait on a task ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Release {
+    Done,
+    Deleted,
+}
+
 /// Every task, the finished ones too.
 pub struct Blockers(Vec<TaskState>);
 
@@ -28,8 +35,8 @@ impl Blockers {
     /// The task that `text` names: a ref such as `task:3`, or the row ID that the task links
     /// to. Returns `None` for a person or event, and for a row ID that several open tasks have.
     pub fn find(&self, waiting: &ItemRef, text: &str) -> Option<&TaskState> {
-        if text.starts_with("task:") {
-            return self.get(&text.parse().ok()?).filter(|task| task.item_ref != *waiting);
+        if let Some(blocker) = saved_ref(text) {
+            return self.get(&blocker).filter(|task| task.item_ref != *waiting);
         }
         if !is_row_id(text) {
             return None;
@@ -72,10 +79,15 @@ impl Blockers {
         })
     }
 
-    /// Whether the item waits on a task that is done.
-    pub fn has_released(&self, item: &Item) -> bool {
-        let waiting_on = item.attention.waiting_on.as_deref();
-        waiting_on.and_then(|text| self.find(&item.item_ref, text)).is_some_and(|task| task.is_done)
+    /// How the item's wait on a task ended, or `None` while it goes on.
+    pub fn release(&self, item: &Item) -> Option<Release> {
+        let text = item.attention.waiting_on.as_deref()?;
+        if let Some(task) = self.find(&item.item_ref, text) {
+            return task.is_done.then_some(Release::Done);
+        }
+        // A wait on a task that never existed is refused, and no number is used twice.
+        let is_gone = saved_ref(text).is_some_and(|blocker| self.get(&blocker).is_none());
+        is_gone.then_some(Release::Deleted)
     }
 
     /// Whether `task` waits on `target`, directly or through other tasks.
@@ -92,6 +104,12 @@ impl Blockers {
         }
         false
     }
+}
+
+/// The task that a saved wait names by its ref. A bare number is a note, because `wait` saves
+/// a ref in full.
+pub fn saved_ref(text: &str) -> Option<ItemRef> {
+    text.starts_with("task:").then(|| text.parse().ok()).flatten()
 }
 
 #[cfg(test)]

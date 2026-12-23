@@ -56,6 +56,18 @@ donna set 3 --no-link                          # remove the link
 
 These work on open tasks only. A new title or link does not count as working on the task: a stale task stays in STALE, and a snooze or a wait goes on.
 
+## Delete a task
+
+```bash
+donna delete 3    # for a task that was added by mistake, or replaced
+```
+
+This removes the task for good, open or finished, and does not ask first. For work that you finished, use `donna done`.
+
+For an open task, Donna prints the command that adds it again. The new task gets a new number and goes to the bottom of the order. It is not started, and it has no snooze or wait. The number of a deleted task is not used again.
+
+A task that waited on it comes back to TODAY as "task:3 was deleted".
+
 ## Start the day
 
 `donna day` plans the day in three short steps. Each one says what it is for and what to type.
@@ -178,7 +190,7 @@ donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 
 `donna list --json` includes the later items, but needs `--all` for the snoozed ones. The JSON can still change.
 
-`donna done --json` prints the finished task, and the tasks that it released in `released`.
+`donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`.
 
 | Exit code | Means |
 | --- | --- |
