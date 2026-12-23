@@ -440,6 +440,15 @@ impl App {
         self.set(item_ref, Changes { filing: Some(filing), ..Changes::default() })
     }
 
+    /// Makes an item the first in TODAY, and plans it for today when it is not there yet.
+    pub fn put_first(&mut self, item_ref: &ItemRef) -> Result<()> {
+        // Choosing today again would end a wait.
+        if self.show(item_ref)?.group() != Some(Group::Today) {
+            self.choose(item_ref, Choice::Today)?;
+        }
+        self.move_to(item_ref, Place(1), None)
+    }
+
     pub fn snooze(&mut self, item_ref: &ItemRef, when: When) -> Result<Entry> {
         self.change(item_ref, |item, now| {
             let back = when.on(now.date())?;

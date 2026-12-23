@@ -29,6 +29,17 @@ A `↗` means that the item links to a file, folder or URL, and a short row ID s
 
 In a terminal, long titles are cut to fit. A pipe or a file gets whole titles and no color. To turn color off in a terminal, set `NO_COLOR=1`.
 
+## See what to do next
+
+```bash
+donna next      # the first task in TODAY
+donna next 8    # make task 8 the first
+```
+
+`donna next` prints P1 with its link in full, and counts the rest of TODAY. Only [your order](#put-tasks-in-order) decides what is first, so the count also says how many of the others are overdue. When TODAY is empty, it chooses nothing for you.
+
+`donna next 8` moves task 8 to P1. A task that is not in TODAY is planned for today first, which ends a snooze or a wait, as `donna today 8` does. `-p` shows the first task of one project, and does not work with a number.
+
 ## Find a task
 
 ```bash
@@ -113,7 +124,7 @@ A step with nothing to do says so and goes on to the next. Each answer is saved 
 ## Put tasks in order
 
 ```bash
-donna rank 27 p1             # do task 27 first today
+donna rank 27 p1             # do task 27 first today, like donna next 27
 donna rank 27 p2 -p relay    # make it second in a project
 ```
 
@@ -138,7 +149,7 @@ donna list -p relay                    # everything open in one project
 donna projects                         # every project with open tasks
 ```
 
-`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `find`, `history`, `plan` and `triage`.
+`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `next`, `find`, `history`, `plan` and `triage`.
 
 A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
 
@@ -220,7 +231,7 @@ Every command except `triage` and `plan` takes `--json`.
 donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 ```
 
-`donna today --json` has the open tasks in `items`, and what was finished today in `done`. `donna list --json` includes the later tasks, but needs `--all` for the snoozed ones. `donna find --json` needs `--all` for the finished ones. The JSON can still change.
+`donna today --json` has the open tasks in `items`, and what was finished today in `done`. `donna list --json` includes the later tasks, but needs `--all` for the snoozed ones. `donna find --json` needs `--all` for the finished ones. `donna next --json` prints one task, or `null`. The JSON can still change.
 
 `donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`. `donna reopen --json` has the tasks that wait on it again in `held`.
 
