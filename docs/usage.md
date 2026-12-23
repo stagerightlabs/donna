@@ -9,7 +9,7 @@ donna          # only what needs attention now
 donna list     # everything open, in groups
 ```
 
-Each item is in the first group that fits, and the reason is printed beside it.
+Each item is in the first group that fits. The number beside it is what you type in other commands. A reason is printed on the right when the group does not already say it.
 
 | Group | Holds |
 | --- | --- |
@@ -18,10 +18,14 @@ Each item is in the first group that fits, and the reason is printed beside it.
 | STALE | Started or marked `soon`, but untouched for 7 days |
 | SOON | Due within 7 days, marked `soon`, or started |
 | NEW | Not triaged yet |
-| LATER | Everything else, shown only as a count |
-| SNOOZED | Hidden until a day you chose, shown only as a count |
+| LATER | Everything else |
+| SNOOZED | Hidden until a day you chose |
 
-`donna list --all` prints the later and snoozed items too.
+The last line counts the open items that are not printed. For `donna list`, those are the later and snoozed ones, and `donna list --all` prints them too.
+
+A `↗` means that the item links to a file or URL, and a short row ID such as `ENG-245` is printed. `donna show 3` prints any link in full.
+
+In a terminal, long titles are cut to fit. A pipe or a file gets whole titles and no color. To turn color off in a terminal, set `NO_COLOR=1`.
 
 ## Add work
 
@@ -33,11 +37,11 @@ donna add "Review the plan" --soon --link plan.md
 
 A task with a deadline or `--soon` is already triaged. Any other task starts in NEW.
 
-A link is a row ID, a file or a URL. `donna open 3` shows a linked file in your viewer. For any other link, `donna show 3` prints it.
+A link is a row ID, a file or a URL. `donna open 3` shows a linked file in your viewer. For any other link, use `donna show 3`.
 
 A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a date such as `2027-01-31`. A weekday is always after today, so `friday` on a Friday is a week away.
 
-Every item has a ref, such as `task:3`. You can type `3` for short.
+Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type either form.
 
 ## Triage
 

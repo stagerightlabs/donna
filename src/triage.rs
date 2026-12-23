@@ -43,11 +43,32 @@ impl Group {
 pub struct Verdict {
     pub group: Group,
     pub reason: String,
+    /// The reason without what the group's name already says.
+    #[serde(skip)]
+    pub note: Option<String>,
+    #[serde(skip)]
+    pub overdue: bool,
+}
+
+impl Verdict {
+    /// The note is the whole reason.
+    fn new(group: Group, reason: String) -> Self {
+        Self { group, note: Some(reason.clone()), reason, overdue: false }
+    }
+
+    /// The group's name says it all.
+    fn plain(group: Group, reason: &str) -> Self {
+        Self { group, reason: reason.into(), note: None, overdue: false }
+    }
+
+    /// The reason is `prefix`, which repeats the group's name, and then the note.
+    fn prefixed(group: Group, prefix: &str, note: String) -> Self {
+        Self { group, reason: format!("{prefix} {note}"), note: Some(note), overdue: false }
+    }
 }
 
 /// The first rule that matches wins. Days are calendar days in the time zone of `now`.
 pub fn classify(item: &Item, now: &ZonedDateTime) -> Verdict {
-    let verdict = |group, reason: String| Verdict { group, reason };
     let today = now.date();
     let attention = &item.attention;
     let due_in = attention.due.map(|due| days_between(today, due));
@@ -56,17 +77,17 @@ pub fn classify(item: &Item, now: &ZonedDateTime) -> Verdict {
 
     // A deadline beats a snooze.
     if let Some(days) = due_in.filter(|days| *days <= 1) {
-        return verdict(Group::Now, due_reason(days));
+        return Verdict { overdue: days < 0, ..Verdict::new(Group::Now, due_reason(days)) };
     }
     if let Some(back) = attention.attention_at {
         if back > today {
-            let reason = match days_between(today, back) {
-                1 => "snoozed until tomorrow".into(),
-                days => format!("snoozed for {days} days"),
+            let note = match days_between(today, back) {
+                1 => "until tomorrow".into(),
+                days => format!("for {days} days"),
             };
-            return verdict(Group::Snoozed, reason);
+            return Verdict::prefixed(Group::Snoozed, "snoozed", note);
         }
-        return verdict(
+        return Verdict::new(
             Group::Now,
             match &attention.waiting_on {
                 Some(who) => format!("still waiting on {who}"),
@@ -75,32 +96,32 @@ pub fn classify(item: &Item, now: &ZonedDateTime) -> Verdict {
         );
     }
     if attention.urgency == Some(Urgency::Now) {
-        return verdict(Group::Now, "marked now".into());
+        return Verdict::plain(Group::Now, "marked now");
     }
     if let Some(who) = &attention.waiting_on {
-        return verdict(Group::Waiting, format!("waiting on {who}"));
+        return Verdict::prefixed(Group::Waiting, "waiting on", who.clone());
     }
     if item.progress == Progress::InQa {
-        return verdict(Group::Waiting, "in QA".into());
+        return Verdict::new(Group::Waiting, "in QA".into());
     }
     let touched = attention.last_touched.to_zoned_datetime(now.time_zone().clone()).date();
     let untouched = days_between(touched, today);
     if (in_progress || soon) && untouched >= STALE_DAYS {
-        return verdict(Group::Stale, format!("untouched for {untouched} days"));
+        return Verdict::new(Group::Stale, format!("untouched for {untouched} days"));
     }
     if let Some(days) = due_in.filter(|days| *days <= SOON_DAYS) {
-        return verdict(Group::Soon, due_reason(days));
+        return Verdict::new(Group::Soon, due_reason(days));
     }
     if soon {
-        return verdict(Group::Soon, "marked soon".into());
+        return Verdict::plain(Group::Soon, "marked soon");
     }
     if in_progress {
-        return verdict(Group::Soon, "in progress".into());
+        return Verdict::new(Group::Soon, "in progress".into());
     }
     match (due_in, attention.urgency) {
-        (Some(days), _) => verdict(Group::Later, due_reason(days)),
-        (None, Some(_)) => verdict(Group::Later, "marked later".into()),
-        (None, None) => verdict(Group::New, "not triaged yet".into()),
+        (Some(days), _) => Verdict::new(Group::Later, due_reason(days)),
+        (None, Some(_)) => Verdict::plain(Group::Later, "marked later"),
+        (None, None) => Verdict::plain(Group::New, "not triaged yet"),
     }
 }
 
@@ -139,9 +160,38 @@ mod tests {
         let now = at("2026-03-10T12:00[America/New_York]");
         for case in fixtures::named(&now) {
             let Some((group, reason)) = case.expected else { continue };
-            let expected = Verdict { group, reason: reason.into() };
-            assert_eq!(classify(&case.item, &now), expected, "{}", case.name);
+            let verdict = classify(&case.item, &now);
+            assert_eq!((verdict.group, &*verdict.reason), (group, reason), "{}", case.name);
         }
+    }
+
+    #[test]
+    fn notes_do_not_repeat_the_group() {
+        let now = at("2026-03-10T12:00[America/New_York]");
+        let cases = fixtures::named(&now);
+        for (name, note, overdue) in [
+            ("overdue", Some("overdue by 3 days"), true),
+            ("due-today", Some("due today"), false),
+            ("snoozed", Some("until tomorrow"), false),
+            ("waiting-and-back", Some("still waiting on the bike shop"), false),
+            ("marked-now", None, false),
+            ("waiting", Some("Robin"), false),
+            ("marked-soon", None, false),
+            ("started", Some("in progress"), false),
+            ("new", None, false),
+            ("later", None, false),
+        ] {
+            let case = cases.iter().find(|case| case.name == name).unwrap();
+            let verdict = classify(&case.item, &now);
+            assert_eq!((verdict.note.as_deref(), verdict.overdue), (note, overdue), "{name}");
+        }
+    }
+
+    #[test]
+    fn json_has_only_the_group_and_reason() {
+        let now = at("2026-03-10T12:00[America/New_York]");
+        let json = serde_json::to_value(classify(&blank(&now), &now)).unwrap();
+        assert_eq!(json, serde_json::json!({ "group": "new", "reason": "not triaged yet" }));
     }
 
     #[test]

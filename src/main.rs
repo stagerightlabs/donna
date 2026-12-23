@@ -11,6 +11,7 @@ use donna::dates::{DEFAULT_SNOOZE, When};
 use donna::item::{ItemRef, Urgency};
 use donna::paths::Paths;
 use donna::print;
+use donna::style::Style;
 use donna::terminal::Terminal;
 use donna::triage::Group;
 use donna::viewer;
@@ -130,6 +131,9 @@ fn run(cli: Cli) -> Result<()> {
             bail!("triage needs a terminal");
         }
     }
+    let style = Style::from_env();
+    // The style of a one-line result, or `None` for JSON.
+    let text = (!cli.json).then_some(style);
     let paths = Paths::from_env()?;
     let mut app = App::open(&paths)?;
 
@@ -137,17 +141,23 @@ fn run(cli: Cli) -> Result<()> {
         Command::Add { title, link, due, soon } => {
             let urgency = soon.then_some(Urgency::Soon);
             let entry = app.add(&title, link.as_deref(), due, urgency)?;
-            write_result(&mut out, cli.json, "Added", &entry)?;
+            write_result(&mut out, text, "Added", &entry)?;
         }
         Command::Next => {
-            let entries = app.next()?;
             if cli.json {
-                writeln!(out, "{}", json!({ "items": entries }))?;
-            } else if entries.is_empty() {
-                writeln!(out, "Nothing needs attention now.")?;
-            } else {
-                print::groups(&mut out, &entries, false)?;
+                writeln!(out, "{}", json!({ "items": app.next()? }))?;
+                return Ok(());
             }
+            // The other groups are counted below the ones that need attention.
+            let entries = app.list()?;
+            let is_now = |group| group == Group::Now;
+            if !entries.iter().any(|entry| entry.group().is_some_and(is_now)) {
+                writeln!(out, "  Nothing needs attention now.")?;
+                if !entries.is_empty() {
+                    writeln!(out)?;
+                }
+            }
+            print::groups(&mut out, &entries, is_now, style)?;
         }
         Command::List { all } => {
             let mut entries = app.list()?;
@@ -156,36 +166,37 @@ fn run(cli: Cli) -> Result<()> {
                 entries.retain(|entry| all || entry.group() != Some(Group::Snoozed));
                 writeln!(out, "{}", json!({ "items": entries }))?;
             } else if entries.is_empty() {
-                writeln!(out, "Nothing is open.")?;
+                writeln!(out, "  Nothing is open.")?;
             } else {
-                print::groups(&mut out, &entries, all)?;
+                let shown = |group| all || !matches!(group, Group::Later | Group::Snoozed);
+                print::groups(&mut out, &entries, shown, style)?;
             }
         }
-        Command::Triage => walk(&mut app, &mut Terminal, &mut out)?,
+        Command::Triage => walk(&mut app, &mut Terminal, &mut out, style)?,
         Command::Show { item_ref } => {
             let entry = app.show(&item_ref)?;
             if cli.json {
                 writeln!(out, "{}", json!(entry))?;
             } else {
-                print::details(&mut out, &entry)?;
+                print::details(&mut out, &entry, style)?;
             }
         }
         Command::Set { item_ref, urgency, due, no_due } => {
             let due = if no_due { Some(Due::Clear) } else { due.map(Due::On) };
             let entry = app.set(&item_ref, urgency, due)?;
-            write_result(&mut out, cli.json, "Set", &entry)?;
+            write_result(&mut out, text, "Set", &entry)?;
         }
         Command::Snooze { item_ref, when } => {
             let entry = app.snooze(&item_ref, when)?;
-            write_result(&mut out, cli.json, "Snoozed", &entry)?;
+            write_result(&mut out, text, "Snoozed", &entry)?;
         }
         Command::Wait { item_ref, who } => {
             let entry = app.wait(&item_ref, &who)?;
-            write_result(&mut out, cli.json, "Waiting", &entry)?;
+            write_result(&mut out, text, "Waiting", &entry)?;
         }
         Command::Start { item_ref } => {
             let entry = app.start(&item_ref)?;
-            write_result(&mut out, cli.json, "Started", &entry)?;
+            write_result(&mut out, text, "Started", &entry)?;
         }
         Command::Open { item_ref } => {
             let files = app.files(&item_ref)?;
@@ -202,7 +213,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Done { item_ref } => {
             let (entry, changed) = app.done(&item_ref)?;
             let result = if changed { "Done" } else { "Already done" };
-            write_result(&mut out, cli.json, result, &entry)?;
+            write_result(&mut out, text, result, &entry)?;
         }
     }
     Ok(())
@@ -214,8 +225,16 @@ fn open_file(paths: &Paths, file: &Path) -> Result<bool> {
     viewer::view(&config.viewer, pager.as_deref(), file)
 }
 
-fn write_result(out: &mut impl Write, json: bool, result: &str, entry: &Entry) -> io::Result<()> {
-    if json { writeln!(out, "{}", json!(entry)) } else { print::result(out, result, entry) }
+fn write_result(
+    out: &mut impl Write,
+    style: Option<Style>,
+    result: &str,
+    entry: &Entry,
+) -> io::Result<()> {
+    match style {
+        Some(style) => print::result(out, result, entry, style),
+        None => writeln!(out, "{}", json!(entry)),
+    }
 }
 
 fn is_broken_pipe(error: &anyhow::Error) -> bool {

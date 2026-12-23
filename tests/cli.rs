@@ -34,15 +34,14 @@ impl Donna {
 #[test]
 fn a_task_goes_from_added_to_done() {
     let donna = Donna::new();
-    assert_eq!(donna.text(&["list"], 0).0, "Nothing is open.\n");
+    assert_eq!(donna.text(&["list"], 0).0, "  Nothing is open.\n");
 
     let added = donna.json(&["add", "Call the printer", "--link", "ENG-245"]);
     assert_eq!(added["ref"], "task:1");
     assert_eq!(added["link"], "ENG-245");
     donna.json(&["add", "Buy milk"]);
 
-    let expected = "NEW\n  task:1  Call the printer  [ENG-245]  (not triaged yet)\n  \
-                    task:2  Buy milk  (not triaged yet)\n";
+    let expected = "  NEW  2\n\n    1   Call the printer  ENG-245\n    2   Buy milk\n";
     assert_eq!(donna.text(&["list"], 0).0, expected);
     assert_eq!(donna.json(&["show", "1"]), added);
     assert!(donna.text(&["show", "task:1"], 0).0.contains("Link     ENG-245"));
@@ -109,18 +108,18 @@ fn check(donna: &Donna, args: &[&str], group: &str, reason: &str) {
 #[test]
 fn a_deadline_beats_a_snooze() {
     let donna = Donna::new();
-    assert_eq!(donna.text(&[], 0).0, "Nothing needs attention now.\n");
+    assert_eq!(donna.text(&[], 0).0, "  Nothing needs attention now.\n");
     check(&donna, &["add", "Pay rent", "--due", "tomorrow"], "now", "due tomorrow");
     let snoozed = donna.json(&["snooze", "1", "3d"]);
     assert_eq!(snoozed["group"], "now");
     assert!(snoozed["attention_at"].is_string());
-    assert_eq!(donna.text(&[], 0).0, "NOW\n  task:1  Pay rent  (due tomorrow)\n");
+    assert_eq!(donna.text(&[], 0).0, "  NOW  1\n\n    1   Pay rent   due tomorrow\n");
     assert_eq!(donna.json(&["next"]), donna.json(&[]));
 
     donna.json(&["set", "1", "--no-due"]);
-    assert_eq!(donna.text(&["list"], 0).0, "SNOOZED  1\n");
+    assert_eq!(donna.text(&["list"], 0).0, "  1 snoozed\n");
     let all = donna.text(&["list", "--all"], 0).0;
-    assert_eq!(all, "SNOOZED\n  task:1  Pay rent  (snoozed for 3 days)\n");
+    assert_eq!(all, "  SNOOZED  1\n\n    1   Pay rent   for 3 days\n");
     assert_eq!(donna.json(&["list", "--all"])["items"][0]["group"], "snoozed");
     assert!(donna.json(&["list"])["items"].as_array().unwrap().is_empty());
     assert_eq!(donna.json(&["show", "1"])["group"], "snoozed");
@@ -168,30 +167,44 @@ fn list_prints_groups_in_order_and_counts_later() {
     donna.json(&["add", "Late", "--due", "2026-01-01"]);
 
     let text = donna.text(&["list"], 0).0;
-    let lines: Vec<_> = text.lines().map(|l| l.split("  (").next().unwrap()).collect();
+    let lines: Vec<_> = text.lines().map(|l| l.split("   overdue").next().unwrap()).collect();
     let expected = [
-        "NOW",
-        "  task:5  Late",
-        "  task:4  Today",
+        "  NOW  2",
         "",
-        "SOON",
-        "  task:3  This week",
+        "    5   Late     ",
+        "    4   Today       due today",
         "",
-        "NEW",
-        "  task:2  Untriaged",
         "",
-        "LATER  1",
+        "  SOON  1",
+        "",
+        "    3   This week   due in 5 days",
+        "",
+        "",
+        "  NEW  1",
+        "",
+        "    2   Untriaged",
+        "",
+        "",
+        "  1 later",
     ];
     assert_eq!(lines, expected);
-    assert!(
-        donna
-            .text(&["list", "--all"], 0)
-            .0
-            .ends_with("LATER\n  task:1  Someday  (due in 60 days)\n")
-    );
+    let all = donna.text(&["list", "--all"], 0).0;
+    assert!(all.ends_with("  LATER  1\n\n    1   Someday     due in 60 days\n"), "{all}");
+    let next = donna.text(&["next"], 0).0;
+    assert!(next.ends_with("due today\n\n\n  1 soon · 1 new · 1 later\n"), "{next}");
     let items = donna.json(&["list"])["items"].clone();
     assert_eq!(items.as_array().unwrap().len(), 5);
     assert_eq!(items[4]["reason"], "due in 60 days");
+}
+
+#[test]
+fn next_counts_the_rest_when_nothing_needs_attention() {
+    let donna = Donna::new();
+    assert_eq!(donna.text(&[], 0).0, "  Nothing needs attention now.\n");
+    donna.json(&["add", "Untriaged", "--link", "https://example.test/a"]);
+    assert_eq!(donna.text(&[], 0).0, "  Nothing needs attention now.\n\n  1 new\n");
+    assert!(!donna.text(&["list"], 0).0.contains("example.test"));
+    assert!(donna.text(&["show", "1"], 0).0.contains("https://example.test/a"));
 }
 
 #[test]

@@ -146,7 +146,7 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         ),
         (
             "started",
-            "Knit the scarf",
+            "Knit the scarf with the striped pattern from the library book, and leave enough wool for the matching hat",
             Spec { started: true, untouched: 1, ..d() },
             Some((Soon, "in progress")),
         ),
@@ -172,7 +172,7 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
     ];
     let cases = specs.into_iter().enumerate().map(|(i, (name, title, spec, expected))| Case {
         name,
-        item: build(i + 1, format!("{title} ({name})"), spec, now),
+        item: build(i + 1, title.into(), spec, now),
         expected,
     });
     cases.collect()

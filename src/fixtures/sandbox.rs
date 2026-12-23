@@ -46,8 +46,13 @@ pub fn write(dir: &Path, seed: u64, count: usize, now: &ZonedDateTime) -> Result
     let items = tasks(seed, count, now);
     let mut store = Store::open(&paths.database)?;
     for item in &items {
-        // One task links to a file, so `donna open` has something to show.
-        let link = (item.item_ref == ItemRef::Task(1)).then(|| plan.to_str()).flatten();
+        // One link of each kind. `donna open` can show the file.
+        let link = match item.item_ref {
+            ItemRef::Task(1) => plan.to_str(),
+            ItemRef::Task(3) => Some("DEMO-12"),
+            ItemRef::Task(8) => Some("https://example.test/taps/how-to-fix-a-dripping-tap"),
+            ItemRef::Task(_) => None,
+        };
         let added = store.add_task(&item.title, link, item.created_at, &item.attention)?;
         store.update_task(&added.item_ref, |saved| {
             saved.progress = item.progress;

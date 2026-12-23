@@ -1,6 +1,7 @@
 //! `donna triage`: shows one item at a time and saves each answer at once.
 
 use std::io::Write;
+use std::path::Path;
 
 use anyhow::Result;
 
@@ -8,10 +9,21 @@ use crate::app::{App, Entry};
 use crate::dates::{DEFAULT_SNOOZE, When};
 use crate::item::Urgency;
 use crate::print;
+use crate::style::Style;
 use crate::terminal::Key;
 use crate::triage::Group;
 
-const KEYS: &str = "[n]ow [s]oon [l]ater snoo[z]e [w]ait [d]one [space] skip [q]uit";
+/// The text before a key, the key, and the text after it.
+const KEYS: [(&str, &str, &str); 8] = [
+    ("", "n", "ow"),
+    ("", "s", "oon"),
+    ("", "l", "ater"),
+    ("snoo", "z", "e"),
+    ("", "w", "ait"),
+    ("", "d", "one"),
+    ("", "space", " skip"),
+    ("", "q", "uit"),
+];
 
 /// Where the answers come from: a terminal, or a script in the tests.
 pub trait Input {
@@ -20,27 +32,33 @@ pub trait Input {
     fn line(&mut self, out: &mut dyn Write, prompt: &str) -> Result<Option<String>>;
 }
 
-pub fn walk(app: &mut App, input: &mut impl Input, out: &mut impl Write) -> Result<()> {
+pub fn walk(
+    app: &mut App,
+    input: &mut impl Input,
+    out: &mut impl Write,
+    style: Style,
+) -> Result<()> {
     let queue = app.untriaged()?;
     if queue.is_empty() {
-        writeln!(out, "Nothing to triage.")?;
+        writeln!(out, "  Nothing to triage.")?;
         return Ok(());
     }
     for (i, queued) in queue.iter().enumerate() {
         // Another process can change the item while an earlier one is on screen.
-        let entry = app.show(&queued.item.item_ref)?;
+        let mut entry = app.show(&queued.item.item_ref)?;
         if !needs_triage(&entry) {
             continue;
         }
-        writeln!(out, "{} of {}", i + 1, queue.len())?;
-        print::details(out, &entry)?;
-        if !ask(app, &entry, input, out)? {
-            writeln!(out, "Stopped. Every answer so far is saved.")?;
+        entry.item.link = entry.item.link.map(from_home);
+        writeln!(out, "  {}\n", style.dim(&format!("{} of {}", i + 1, queue.len())))?;
+        print::details(out, &entry, style)?;
+        if !ask(app, &entry, input, out, style)? {
+            writeln!(out, "\n  Stopped. Every answer so far is saved.")?;
             return Ok(());
         }
-        writeln!(out)?;
+        write!(out, "\n\n")?;
     }
-    writeln!(out, "That was the last one.")?;
+    writeln!(out, "  That was the last one.")?;
     Ok(())
 }
 
@@ -48,11 +66,29 @@ pub fn needs_triage(entry: &Entry) -> bool {
     matches!(entry.group(), Some(Group::New | Group::Stale))
 }
 
+fn from_home(link: String) -> String {
+    let home = dirs::home_dir();
+    match home.as_ref().and_then(|home| Path::new(&link).strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => link,
+    }
+}
+
+fn keys(style: Style) -> String {
+    KEYS.map(|(before, key, after)| format!("{before}[{}]{after}", style.bold(key))).join("  ")
+}
+
 /// Asks until an answer is saved or the item is skipped. Returns false when the user quits.
-fn ask(app: &mut App, entry: &Entry, input: &mut impl Input, out: &mut impl Write) -> Result<bool> {
+fn ask(
+    app: &mut App,
+    entry: &Entry,
+    input: &mut impl Input,
+    out: &mut impl Write,
+    style: Style,
+) -> Result<bool> {
     let item_ref = &entry.item.item_ref;
     loop {
-        writeln!(out, "{KEYS}")?;
+        writeln!(out, "\n  {}\n", keys(style))?;
         out.flush()?;
         let (result, saved) = match input.key()? {
             Key::Char('n') => ("Set", app.set(item_ref, Some(Urgency::Now), None)),
@@ -60,19 +96,19 @@ fn ask(app: &mut App, entry: &Entry, input: &mut impl Input, out: &mut impl Writ
             Key::Char('l') => ("Set", app.set(item_ref, Some(Urgency::Later), None)),
             Key::Char('z') => {
                 let prompt =
-                    format!("Until (tomorrow, friday, 3d, YYYY-MM-DD) [{DEFAULT_SNOOZE}]: ");
+                    format!("  Until (tomorrow, friday, 3d, YYYY-MM-DD) [{DEFAULT_SNOOZE}]: ");
                 let Some(text) = input.line(out, &prompt)? else { continue };
                 let text = if text.trim().is_empty() { DEFAULT_SNOOZE } else { &text };
                 let when = text.parse::<When>().map_err(anyhow::Error::msg);
                 ("Snoozed", when.and_then(|when| app.snooze(item_ref, when)))
             }
             Key::Char('w') => {
-                let Some(who) = input.line(out, "Waiting on: ")? else { continue };
+                let Some(who) = input.line(out, "  Waiting on: ")? else { continue };
                 ("Waiting", app.wait(item_ref, &who))
             }
             Key::Char('d') => ("Done", app.done(item_ref).map(|(entry, _)| entry)),
             Key::Char(' ') => {
-                writeln!(out, "Skipped")?;
+                writeln!(out, "  Skipped")?;
                 return Ok(true);
             }
             Key::Char('q') | Key::Escape | Key::Interrupt => return Ok(false),
@@ -80,11 +116,12 @@ fn ask(app: &mut App, entry: &Entry, input: &mut impl Input, out: &mut impl Writ
         };
         match saved {
             Ok(entry) => {
-                print::result(out, result, &entry)?;
+                write!(out, "  ")?;
+                print::result(out, result, &entry, style.indented(2))?;
                 return Ok(true);
             }
             // A bad date, or another process finished the item. The user can still skip it.
-            Err(e) => writeln!(out, "{e:#}")?,
+            Err(e) => writeln!(out, "  {e:#}")?,
         }
     }
 }
@@ -117,7 +154,7 @@ mod tests {
         let mut script =
             Script { keys: keys.chars().collect(), lines: lines.iter().copied().collect() };
         let mut out = Vec::new();
-        walk(app, &mut script, &mut out).unwrap();
+        walk(app, &mut script, &mut out, Style::new(false, None)).unwrap();
         assert!(script.keys.is_empty() && script.lines.is_empty(), "the script did not finish");
         String::from_utf8(out).unwrap()
     }
@@ -151,8 +188,17 @@ mod tests {
             "not triaged yet",
         ];
         assert_eq!(reasons, expected);
-        assert!(run(&mut app, "d", &[]).starts_with("1 of 1\ntask:7"));
-        assert_eq!(run(&mut app, "", &[]), "Nothing to triage.\n");
+        assert!(run(&mut app, "d", &[]).starts_with("  1 of 1\n\n  7  g\n"));
+        assert_eq!(run(&mut app, "", &[]), "  Nothing to triage.\n");
+    }
+
+    #[test]
+    fn links_in_the_home_folder_are_short() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(from_home(home.join("plans/kite.md").display().to_string()), "~/plans/kite.md");
+        for link in ["/elsewhere/kite.md", "ENG-245", "https://example.test/a"] {
+            assert_eq!(from_home(link.into()), link);
+        }
     }
 
     #[test]
@@ -195,12 +241,7 @@ mod tests {
         app.add("newest", None, None, None).unwrap();
 
         let titles: Vec<_> = app.untriaged().unwrap().into_iter().map(|e| e.item.title).collect();
-        let expected = [
-            "Plan the picnic (soon-and-stale)",
-            "Paint the shed (started-and-stale)",
-            "Learn to juggle (new)",
-            "newest",
-        ];
+        let expected = ["Plan the picnic", "Paint the shed", "Learn to juggle", "newest"];
         assert_eq!(titles, expected);
         run(&mut app, "ssss", &[]);
         assert!(app.untriaged().unwrap().is_empty());
