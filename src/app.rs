@@ -65,6 +65,18 @@ pub struct Finished {
     pub released: Vec<Entry>,
 }
 
+/// What `reopen` did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reopened {
+    #[serde(flatten)]
+    pub entry: Entry,
+    /// False when it was already open.
+    #[serde(skip)]
+    pub changed: bool,
+    /// The open items that wait on it again.
+    pub held: Vec<Entry>,
+}
+
 /// What `delete` did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Deleted {
@@ -252,7 +264,7 @@ impl App {
             self.check_exists(project)?;
         }
         if self.show(item_ref)?.item.done_at.is_some() {
-            bail!("{item_ref} is already done");
+            bail!(already_done(item_ref));
         }
         let now = ZonedDateTime::now();
         let blockers = self.store.blockers()?;
@@ -443,7 +455,7 @@ impl App {
     fn check_blocker(&self, item_ref: &ItemRef, who: String) -> Result<String> {
         let blockers = self.store.blockers()?;
         if blockers.get(item_ref).is_some_and(|task| task.is_done) {
-            bail!("{item_ref} is already done");
+            bail!(already_done(item_ref));
         }
         let (who, blocker) = match who.parse::<ItemRef>() {
             Ok(blocker) if blocker == *item_ref => bail!("{item_ref} can't wait on itself"),
@@ -459,7 +471,7 @@ impl App {
         };
         if let Some(task) = blocker {
             if task.is_done {
-                bail!("{} is already done", task.item_ref);
+                bail!(already_done(&task.item_ref));
             }
             if blockers.waits_on(task, item_ref) {
                 bail!("{} already waits on {item_ref}", task.item_ref);
@@ -506,7 +518,7 @@ impl App {
         let now = ZonedDateTime::now();
         let item = self.store.update_task(item_ref, |item| {
             if item.done_at.is_some() {
-                bail!("{item_ref} is already done");
+                bail!(already_done(item_ref));
             }
             edit(item, &now)
         })?;
@@ -521,6 +533,21 @@ impl App {
         let mut released = self.released()?;
         released.retain(|entry| before.iter().all(|old| old.item.item_ref != entry.item.item_ref));
         Ok(Finished { entry, changed, released })
+    }
+
+    /// Opens a finished item again. It keeps its deadline, day, project, snooze and wait, and goes
+    /// to the bottom of the order.
+    pub fn reopen(&mut self, item_ref: &ItemRef) -> Result<Reopened> {
+        let before = self.released()?;
+        let changed = self.store.reopen_task(item_ref, to_second(&ZonedDateTime::now())?)?;
+        let entry = self.show(item_ref)?;
+        let after = self.released()?;
+        let held = before
+            .iter()
+            .map(|old| &old.item.item_ref)
+            .filter(|old| after.iter().all(|entry| entry.item.item_ref != **old));
+        let held = held.map(|item_ref| self.show(item_ref)).collect::<Result<_>>()?;
+        Ok(Reopened { entry, changed, held })
     }
 
     /// Removes a task for good, finished or not.
@@ -576,6 +603,10 @@ fn no_place(entry: &Entry, project: Option<&Project>) -> String {
         "{item_ref} has no place in {project} while it is {reason}. \
          To bring it back: donna start {id}, or donna soon {id}"
     )
+}
+
+pub(crate) fn already_done(item_ref: &ItemRef) -> String {
+    format!("{item_ref} is already done. To bring it back: donna reopen {}", item_ref.short())
 }
 
 fn missing(item_ref: &ItemRef) -> String {

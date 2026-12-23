@@ -198,6 +198,27 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Opens a finished task again, at the bottom of the order.
+    /// Returns false when the task does not exist or is open.
+    pub fn reopen_task(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
+        let ItemRef::Task(id) = item_ref;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE tasks SET done_at = NULL WHERE id = ?1 AND done_at IS NOT NULL",
+            [id],
+        )?;
+        if changed == 1 {
+            tx.execute(
+                "UPDATE attention SET last_touched = ?2,
+                     position = (SELECT coalesce(max(position), 0) + 1 FROM attention)
+                 WHERE ref = ?1",
+                params![item_ref.to_string(), now.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
     /// Removes a task and its attention record. Returns false when the task does not exist.
     pub fn delete_task(&mut self, item_ref: &ItemRef) -> Result<bool> {
         let ItemRef::Task(id) = item_ref;

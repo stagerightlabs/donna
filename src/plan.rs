@@ -4,7 +4,7 @@ use std::io::Write;
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::app::{App, Choice, Entry};
+use crate::app::{App, Choice, Entry, already_done};
 use crate::item::{ItemRef, Place, Project};
 use crate::print;
 use crate::style::Style;
@@ -134,7 +134,7 @@ fn pick(app: &App, text: &str, project: Option<&Project>) -> Result<Vec<Entry>> 
         let entry = app.show(&item_ref(word)?)?;
         let item_ref = &entry.item.item_ref;
         if entry.item.done_at.is_some() {
-            bail!("{item_ref} is already done");
+            bail!(already_done(item_ref));
         }
         if let Some(project) = project
             && entry.item.attention.project.as_ref() != Some(project)

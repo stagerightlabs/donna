@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use crate::app::{Deleted, Entry, Finished, History, Projects};
+use crate::app::{Deleted, Entry, Finished, History, Projects, Reopened};
 use crate::item::{Item, Place, Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
@@ -54,6 +54,16 @@ pub fn finished(
     for entry in &done.released {
         write!(out, "{:indent$}", "")?;
         result(out, "Ready", entry, style)?;
+    }
+    Ok(())
+}
+
+/// Says what `reopen` did, with a line for each item that waits again.
+pub fn reopened(out: &mut impl Write, reopened: &Reopened, style: Style) -> io::Result<()> {
+    let verb = if reopened.changed { "Reopened" } else { "Already open" };
+    result(out, verb, &reopened.entry, style)?;
+    for entry in &reopened.held {
+        result(out, "Waiting", entry, style)?;
     }
     Ok(())
 }

@@ -40,6 +40,13 @@ donna history --all    # everything
 
 `donna history` groups finished tasks by day, with the newest first. The 7 days include today, and older tasks are only counted. `donna` and `donna history` both take `-p` for one project. Deleted tasks are not listed.
 
+To bring back a task that you marked done by mistake, use `donna reopen 3`. `donna history` prints its number.
+
+- **It continues where it was**, with the same deadline, day, project, snooze and wait. A day that has passed puts it in TODAY as a leftover.
+- **It goes to the bottom of [the order](#put-tasks-in-order).**
+- **Tasks that waited on it wait again**, and Donna lists them. A task that you started, planned, snoozed or gave a new deadline since then stays as it is.
+- **A deleted task can't be reopened.**
+
 ## Add work
 
 ```bash
@@ -203,7 +210,7 @@ donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 
 `donna today --json` has the open tasks in `items`, and what was finished today in `done`. `donna list --json` includes the later tasks, but needs `--all` for the snoozed ones. The JSON can still change.
 
-`donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`.
+`donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`. `donna reopen --json` has the tasks that wait on it again in `held`.
 
 | Exit code | Means |
 | --- | --- |
