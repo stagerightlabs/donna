@@ -4,11 +4,11 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::error::ErrorKind;
-use clap::{ArgGroup, CommandFactory, Parser, Subcommand};
-use donna::app::{App, Due, Entry};
+use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
+use donna::app::{App, Choice, Due, Entry};
 use donna::config::Config;
 use donna::dates::{DEFAULT_SNOOZE, When};
-use donna::item::{ItemRef, Urgency};
+use donna::item::ItemRef;
 use donna::paths::Paths;
 use donna::print;
 use donna::style::Style;
@@ -30,9 +30,35 @@ struct Cli {
     command: Option<Command>,
 }
 
+/// When to do an item. Only one can be used at a time.
+#[derive(Args)]
+#[group(multiple = false)]
+struct ChoiceFlags {
+    /// Plan it for today
+    #[arg(long)]
+    today: bool,
+    /// It should happen in the next week or so
+    #[arg(long)]
+    soon: bool,
+    /// It can wait
+    #[arg(long)]
+    later: bool,
+}
+
+impl ChoiceFlags {
+    fn choice(&self) -> Option<Choice> {
+        match self {
+            Self { today: true, .. } => Some(Choice::Today),
+            Self { soon: true, .. } => Some(Choice::Soon),
+            Self { later: true, .. } => Some(Choice::Later),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Add a personal task
+    /// Add a task
     Add {
         title: String,
         /// A row ID, file or URL that the task is about
@@ -41,12 +67,11 @@ enum Command {
         /// The deadline: today, tomorrow, a weekday, 3d or YYYY-MM-DD
         #[arg(long, value_name = "WHEN")]
         due: Option<When>,
-        /// Mark the task as soon
-        #[arg(long)]
-        soon: bool,
+        #[command(flatten)]
+        flags: ChoiceFlags,
     },
-    /// Show what needs attention now (the default)
-    Next,
+    /// Show what needs attention today (the default)
+    Today,
     /// List open items in groups, with only a count of later and snoozed items
     List {
         /// Print the later and snoozed items too
@@ -60,19 +85,23 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
-    /// Change an item's urgency or deadline
-    #[command(group = ArgGroup::new("change").required(true).multiple(true))]
+    /// Choose when to do an item, or change its deadline
+    ///
+    /// --today, --soon and --later also end a snooze or a wait.
+    #[command(group = ArgGroup::new("change")
+        .args(["today", "soon", "later", "due", "no_due"])
+        .required(true)
+        .multiple(true))]
     Set {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
-        /// Also ends a snooze or a wait
-        #[arg(long, group = "change")]
-        urgency: Option<Urgency>,
+        #[command(flatten)]
+        flags: ChoiceFlags,
         /// The deadline: today, tomorrow, a weekday, 3d or YYYY-MM-DD
-        #[arg(long, value_name = "WHEN", group = "change")]
+        #[arg(long, value_name = "WHEN")]
         due: Option<When>,
         /// Remove the deadline
-        #[arg(long, group = "change", conflicts_with = "due")]
+        #[arg(long, conflicts_with = "due")]
         no_due: bool,
     },
     /// Hide an item until a day, unless its deadline comes first
@@ -99,7 +128,7 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
-    /// Complete a personal task
+    /// Complete a task
     Done {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
@@ -137,27 +166,26 @@ fn run(cli: Cli) -> Result<()> {
     let paths = Paths::from_env()?;
     let mut app = App::open(&paths)?;
 
-    match cli.command.unwrap_or(Command::Next) {
-        Command::Add { title, link, due, soon } => {
-            let urgency = soon.then_some(Urgency::Soon);
-            let entry = app.add(&title, link.as_deref(), due, urgency)?;
+    match cli.command.unwrap_or(Command::Today) {
+        Command::Add { title, link, due, flags } => {
+            let entry = app.add(&title, link.as_deref(), due, flags.choice())?;
             write_result(&mut out, text, "Added", &entry)?;
         }
-        Command::Next => {
+        Command::Today => {
             if cli.json {
-                writeln!(out, "{}", json!({ "items": app.next()? }))?;
+                writeln!(out, "{}", json!({ "items": app.today()? }))?;
                 return Ok(());
             }
             // The other groups are counted below the ones that need attention.
             let entries = app.list()?;
-            let is_now = |group| group == Group::Now;
-            if !entries.iter().any(|entry| entry.group().is_some_and(is_now)) {
-                writeln!(out, "  Nothing needs attention now.")?;
+            let is_today = |group| group == Group::Today;
+            if !entries.iter().any(|entry| entry.group().is_some_and(is_today)) {
+                writeln!(out, "  Nothing is planned for today.")?;
                 if !entries.is_empty() {
                     writeln!(out)?;
                 }
             }
-            print::groups(&mut out, &entries, is_now, style)?;
+            print::groups(&mut out, &entries, is_today, style)?;
         }
         Command::List { all } => {
             let mut entries = app.list()?;
@@ -181,9 +209,9 @@ fn run(cli: Cli) -> Result<()> {
                 print::details(&mut out, &entry, style)?;
             }
         }
-        Command::Set { item_ref, urgency, due, no_due } => {
+        Command::Set { item_ref, flags, due, no_due } => {
             let due = if no_due { Some(Due::Clear) } else { due.map(Due::On) };
-            let entry = app.set(&item_ref, urgency, due)?;
+            let entry = app.set(&item_ref, flags.choice(), due)?;
             write_result(&mut out, text, "Set", &entry)?;
         }
         Command::Snooze { item_ref, when } => {

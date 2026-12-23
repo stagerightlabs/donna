@@ -24,6 +24,7 @@ pub struct Case {
 #[derive(Default)]
 struct Spec {
     due: Option<i32>,
+    planned: Option<i32>,
     back: Option<i32>,
     urgency: Option<Urgency>,
     waiting_on: Option<&'static str>,
@@ -52,6 +53,7 @@ fn build(id: usize, title: String, spec: Spec, now: &ZonedDateTime) -> Item {
         progress: if spec.started { Progress::InProgress } else { Progress::NotStarted },
         attention: Attention {
             due: spec.due.map(day),
+            planned_for: spec.planned.map(day),
             attention_at: spec.back.map(day),
             urgency: spec.urgency,
             waiting_on: spec.waiting_on.map(Into::into),
@@ -70,49 +72,49 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
             "overdue",
             "Return the library books",
             Spec { due: Some(-3), ..d() },
-            Some((Now, "overdue by 3 days")),
+            Some((Today, "overdue by 3 days")),
         ),
         (
             "overdue-and-snoozed",
             "Renew the parking permit",
             Spec { due: Some(-1), back: Some(5), ..d() },
-            Some((Now, "overdue by 1 day")),
+            Some((Today, "overdue by 1 day")),
         ),
         (
             "due-today",
             "Post the birthday card",
             Spec { due: Some(0), ..d() },
-            Some((Now, "due today")),
+            Some((Today, "due today")),
         ),
         (
             "due-tomorrow",
             "Pay the window cleaner",
             Spec { due: Some(1), waiting_on: Some("Alex"), ..d() },
-            Some((Now, "due tomorrow")),
+            Some((Soon, "due tomorrow")),
         ),
         (
             "snoozed",
             "Sort the photo box",
-            Spec { back: Some(1), urgency: Some(Urgency::Now), ..d() },
+            Spec { back: Some(1), urgency: soon, ..d() },
             Some((Snoozed, "snoozed until tomorrow")),
         ),
         (
             "snooze-over",
             "Try the new bakery",
             Spec { back: Some(0), ..d() },
-            Some((Now, "back from a snooze")),
+            Some((Today, "back from a snooze")),
         ),
         (
             "waiting-and-back",
             "Collect the repaired bike",
             Spec { back: Some(-2), waiting_on: Some("the bike shop"), ..d() },
-            Some((Now, "still waiting on the bike shop")),
+            Some((Today, "still waiting on the bike shop")),
         ),
         (
-            "marked-now",
+            "planned-today",
             "Fix the dripping tap",
-            Spec { urgency: Some(Urgency::Now), untouched: 20, ..d() },
-            Some((Now, "marked now")),
+            Spec { planned: Some(0), ..d() },
+            Some((Today, "planned for today")),
         ),
         (
             "waiting",
@@ -169,6 +171,30 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
             Some((Later, "due in 8 days")),
         ),
         ("done", "Water the plants", Spec { done: true, due: Some(-1), ..d() }, None),
+        (
+            "planned-yesterday",
+            "Iron the tablecloth",
+            Spec { planned: Some(-1), untouched: 1, ..d() },
+            Some((Today, "planned for yesterday")),
+        ),
+        (
+            "planned-days-ago",
+            "Oil the garden gate",
+            Spec { planned: Some(-9), started: true, untouched: 9, ..d() },
+            Some((Today, "planned 9 days ago")),
+        ),
+        (
+            "due-tomorrow-and-snoozed",
+            "Wrap the present",
+            Spec { due: Some(1), back: Some(4), ..d() },
+            Some((Soon, "due tomorrow")),
+        ),
+        (
+            "due-tomorrow-and-back",
+            "Bake the bread",
+            Spec { due: Some(1), back: Some(0), ..d() },
+            Some((Today, "back from a snooze")),
+        ),
     ];
     let cases = specs.into_iter().enumerate().map(|(i, (name, title, spec, expected))| Case {
         name,
@@ -241,7 +267,7 @@ mod tests {
     fn every_group_has_a_named_case() {
         use Group::*;
         let cases = named(&ZonedDateTime::now());
-        for group in [Now, Waiting, Stale, Soon, New, Later, Snoozed] {
+        for group in [Today, Waiting, Stale, Soon, New, Later, Snoozed] {
             assert!(cases.iter().any(|c| c.expected.is_some_and(|e| e.0 == group)), "{group:?}");
         }
     }

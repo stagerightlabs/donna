@@ -90,7 +90,10 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["list", "--nope"],
         &["set", "1"],
         &["set", "1", "--due", "someday"],
-        &["set", "1", "--urgency", "never"],
+        &["set", "1", "--urgency", "soon"],
+        &["set", "1", "--today", "--soon"],
+        &["add", "Two", "--soon", "--later"],
+        &["next"],
         &["set", "1", "--due", "3d", "--no-due"],
         &["snooze"],
     ] {
@@ -108,13 +111,15 @@ fn check(donna: &Donna, args: &[&str], group: &str, reason: &str) {
 #[test]
 fn a_deadline_beats_a_snooze() {
     let donna = Donna::new();
-    assert_eq!(donna.text(&[], 0).0, "  Nothing needs attention now.\n");
-    check(&donna, &["add", "Pay rent", "--due", "tomorrow"], "now", "due tomorrow");
+    assert_eq!(donna.text(&[], 0).0, "  Nothing is planned for today.\n");
+    check(&donna, &["add", "Pay rent", "--due", "tomorrow"], "soon", "due tomorrow");
     let snoozed = donna.json(&["snooze", "1", "3d"]);
-    assert_eq!(snoozed["group"], "now");
+    assert_eq!(snoozed["group"], "soon");
     assert!(snoozed["attention_at"].is_string());
-    assert_eq!(donna.text(&[], 0).0, "  NOW  1\n\n    1   Pay rent   due tomorrow\n");
-    assert_eq!(donna.json(&["next"]), donna.json(&[]));
+    assert_eq!(donna.text(&["list"], 0).0, "  SOON  1\n\n    1   Pay rent   due tomorrow\n");
+    donna.json(&["set", "1", "--due", "today"]);
+    assert_eq!(donna.text(&[], 0).0, "  TODAY  1\n\n    1   Pay rent   due today\n");
+    assert_eq!(donna.json(&["today"]), donna.json(&[]));
 
     donna.json(&["set", "1", "--no-due"]);
     assert_eq!(donna.text(&["list"], 0).0, "  1 snoozed\n");
@@ -129,11 +134,11 @@ fn a_deadline_beats_a_snooze() {
 fn each_decision_replaces_the_one_before() {
     let donna = Donna::new();
     check(&donna, &["add", "Fix the gate", "--soon"], "soon", "marked soon");
-    check(&donna, &["set", "1", "--urgency", "now"], "now", "marked now");
+    check(&donna, &["set", "1", "--today"], "today", "planned for today");
     check(&donna, &["wait", "1", "Sam\n"], "waiting", "waiting on Sam");
     check(&donna, &["start", "1"], "soon", "in progress");
     donna.json(&["snooze", "1", "3d"]);
-    check(&donna, &["set", "1", "--urgency", "soon"], "soon", "marked soon");
+    check(&donna, &["set", "1", "--soon"], "soon", "marked soon");
     donna.json(&["wait", "1", "Sam"]);
     check(&donna, &["snooze", "1"], "snoozed", "snoozed for 3 days");
     assert_eq!(donna.json(&["show", "1"])["waiting_on"], "Sam");
@@ -144,14 +149,52 @@ fn each_decision_replaces_the_one_before() {
     assert!(donna.json(&["show", "1"]).get("group").is_none());
 }
 
+/// Edits the database, for states that take days to reach.
+fn set_attention(donna: &Donna, assignment: &str) {
+    let database = rusqlite::Connection::open(donna.home.path().join("donna.db")).unwrap();
+    database.execute(&format!("UPDATE attention SET {assignment}"), []).unwrap();
+}
+
+#[test]
+fn leftovers_stay_in_today_until_the_next_choice() {
+    let donna = Donna::new();
+    let today = donna.json(&["add", "Oil the gate", "--today"])["planned_for"].clone();
+    assert!(today.is_string());
+    let plan_for_january = || set_attention(&donna, "planned_for = '2026-01-01'");
+    let is_left_over = |entry: Value| {
+        assert_eq!(
+            (&entry["group"], &entry["planned_for"]),
+            (&"today".into(), &"2026-01-01".into())
+        );
+    };
+
+    plan_for_january();
+    is_left_over(donna.json(&["show", "1"]));
+    is_left_over(donna.json(&["start", "1"]));
+    is_left_over(donna.json(&["set", "1", "--due", "30d"]));
+    assert_eq!(donna.json(&["set", "1", "--today"])["planned_for"], today);
+
+    for (args, group) in [
+        (&["set", "1", "--soon"][..], "soon"),
+        (&["set", "1", "--later"], "soon"), // It is started, so it can't be in LATER.
+        (&["snooze", "1"], "snoozed"),
+        (&["wait", "1", "Sam"], "waiting"),
+    ] {
+        donna.json(&["set", "1", "--today"]);
+        plan_for_january();
+        let entry = donna.json(args);
+        assert_eq!((&entry["group"], &entry["planned_for"]), (&group.into(), &Value::Null));
+    }
+    check(&donna, &["set", "1", "--today"], "today", "planned for today");
+    assert_eq!(donna.json(&["show", "1"])["waiting_on"], Value::Null);
+}
+
 #[test]
 fn a_snooze_that_is_over_ends_with_the_next_decision() {
     let donna = Donna::new();
     donna.json(&["add", "Fix the gate"]);
     donna.json(&["snooze", "1", "tomorrow"]);
-    let database = donna.home.path().join("donna.db");
-    let sql = "UPDATE attention SET attention_at = '2026-01-01'";
-    rusqlite::Connection::open(database).unwrap().execute(sql, []).unwrap();
+    set_attention(&donna, "attention_at = '2026-01-01'");
 
     assert_eq!(donna.json(&["show", "1"])["reason"], "back from a snooze");
     check(&donna, &["wait", "1", "Sam"], "waiting", "waiting on Sam");
@@ -169,7 +212,7 @@ fn list_prints_groups_in_order_and_counts_later() {
     let text = donna.text(&["list"], 0).0;
     let lines: Vec<_> = text.lines().map(|l| l.split("   overdue").next().unwrap()).collect();
     let expected = [
-        "  NOW  2",
+        "  TODAY  2",
         "",
         "    5   Late     ",
         "    4   Today       due today",
@@ -190,19 +233,19 @@ fn list_prints_groups_in_order_and_counts_later() {
     assert_eq!(lines, expected);
     let all = donna.text(&["list", "--all"], 0).0;
     assert!(all.ends_with("  LATER  1\n\n    1   Someday     due in 60 days\n"), "{all}");
-    let next = donna.text(&["next"], 0).0;
-    assert!(next.ends_with("due today\n\n\n  1 soon · 1 new · 1 later\n"), "{next}");
+    let today = donna.text(&["today"], 0).0;
+    assert!(today.ends_with("due today\n\n\n  1 soon · 1 new · 1 later\n"), "{today}");
     let items = donna.json(&["list"])["items"].clone();
     assert_eq!(items.as_array().unwrap().len(), 5);
     assert_eq!(items[4]["reason"], "due in 60 days");
 }
 
 #[test]
-fn next_counts_the_rest_when_nothing_needs_attention() {
+fn today_counts_the_rest_when_it_is_empty() {
     let donna = Donna::new();
-    assert_eq!(donna.text(&[], 0).0, "  Nothing needs attention now.\n");
+    assert_eq!(donna.text(&[], 0).0, "  Nothing is planned for today.\n");
     donna.json(&["add", "Untriaged", "--link", "https://example.test/a"]);
-    assert_eq!(donna.text(&[], 0).0, "  Nothing needs attention now.\n\n  1 new\n");
+    assert_eq!(donna.text(&[], 0).0, "  Nothing is planned for today.\n\n  1 new\n");
     assert!(!donna.text(&["list"], 0).0.contains("example.test"));
     assert!(donna.text(&["show", "1"], 0).0.contains("https://example.test/a"));
 }

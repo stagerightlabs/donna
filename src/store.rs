@@ -34,11 +34,29 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE tasks ADD COLUMN in_progress INTEGER NOT NULL DEFAULT 0
         CHECK (in_progress IN (0, 1));
 ",
+    // The urgency `now` becomes the day it was probably chosen.
+    "
+    CREATE TABLE new_attention (
+        ref          TEXT PRIMARY KEY,
+        due          TEXT,
+        planned_for  TEXT,
+        attention_at TEXT,
+        urgency      TEXT CHECK (urgency IN ('soon', 'later')),
+        waiting_on   TEXT,
+        last_touched TEXT NOT NULL
+    ) STRICT;
+    INSERT INTO new_attention
+    SELECT ref, due, iif(urgency = 'now', date(last_touched, 'localtime'), NULL),
+           attention_at, nullif(urgency, 'now'), waiting_on, last_touched
+    FROM attention;
+    DROP TABLE attention;
+    ALTER TABLE new_attention RENAME TO attention;
+",
 ];
 
 const SELECT_TASK: &str = "
     SELECT t.id, t.title, t.link, t.created_at, t.done_at, t.in_progress,
-           a.due, a.attention_at, a.urgency, a.waiting_on, a.last_touched
+           a.due, a.planned_for, a.attention_at, a.urgency, a.waiting_on, a.last_touched
     FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -177,11 +195,12 @@ fn version(conn: &Connection) -> Result<usize> {
 
 fn save_attention(conn: &Connection, item_ref: &ItemRef, attention: &Attention) -> Result<()> {
     conn.execute(
-        "REPLACE INTO attention (ref, due, attention_at, urgency, waiting_on, last_touched)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "REPLACE INTO attention (ref, due, planned_for, attention_at, urgency, waiting_on, last_touched)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             item_ref.to_string(),
             attention.due.map(|date| date.to_string()),
+            attention.planned_for.map(|date| date.to_string()),
             attention.attention_at.map(|date| date.to_string()),
             attention.urgency.map(Urgency::as_str),
             attention.waiting_on,
@@ -207,10 +226,11 @@ fn read_task(row: &Row) -> rusqlite::Result<Item> {
         progress: if row.get(5)? { Progress::InProgress } else { Progress::NotStarted },
         attention: Attention {
             due: parse_optional(row, 6, str::parse)?,
-            attention_at: parse_optional(row, 7, str::parse)?,
-            urgency: parse_optional(row, 8, |text| Urgency::from_str(text, false))?,
-            waiting_on: row.get(9)?,
-            last_touched: parse(row, 10, str::parse)?,
+            planned_for: parse_optional(row, 7, str::parse)?,
+            attention_at: parse_optional(row, 8, str::parse)?,
+            urgency: parse_optional(row, 9, |text| Urgency::from_str(text, false))?,
+            waiting_on: row.get(10)?,
+            last_touched: parse(row, 11, str::parse)?,
         },
     })
 }
@@ -280,6 +300,7 @@ mod tests {
 
         let full = Attention {
             due: Some("2026-02-01".parse().unwrap()),
+            planned_for: Some("2026-01-10".parse().unwrap()),
             attention_at: Some("2026-01-20".parse().unwrap()),
             urgency: Some(Urgency::Soon),
             waiting_on: Some("Sam".into()),
@@ -321,6 +342,41 @@ mod tests {
         assert_eq!((items.len(), items[0].title.as_str()), (1, "old"));
         assert_eq!(items[0].progress, Progress::NotStarted);
         assert_eq!(items[0].attention, Attention::new(at("2026-01-02T03:04:05Z")));
+    }
+
+    #[test]
+    fn the_urgency_now_becomes_a_planned_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("donna.db");
+        let old = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..2] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.execute_batch(
+            "INSERT INTO tasks (title, created_at, in_progress)
+             VALUES ('a', '2026-01-02T03:04:05Z', 1), ('b', '2026-01-02T03:04:05Z', 0);
+             INSERT INTO attention (ref, due, attention_at, urgency, waiting_on, last_touched)
+             VALUES ('task:1', '2026-02-01', '2026-01-20', 'now', 'Sam', '2026-01-05T12:00:00Z'),
+                    ('task:2', NULL, NULL, 'soon', NULL, '2026-01-06T12:00:00Z');
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        drop(old);
+
+        let items = Store::open(&path).unwrap().open_tasks().unwrap();
+        let touched = at("2026-01-05T12:00:00Z");
+        let expected = Attention {
+            due: Some("2026-02-01".parse().unwrap()),
+            planned_for: Some(touched.to_zoned_datetime(jiff::tz::TimeZone::system()).date()),
+            attention_at: Some("2026-01-20".parse().unwrap()),
+            urgency: None,
+            waiting_on: Some("Sam".into()),
+            last_touched: touched,
+        };
+        assert_eq!((&items[0].attention, items[0].progress), (&expected, Progress::InProgress));
+        let mut soon = Attention::new(at("2026-01-06T12:00:00Z"));
+        soon.urgency = Some(Urgency::Soon);
+        assert_eq!(items[1].attention, soon);
     }
 
     #[test]

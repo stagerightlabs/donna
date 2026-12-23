@@ -2,11 +2,11 @@
 
 A personal triage CLI. One command says what needs attention now, and why.
 
-Donna is at an early stage. Today it keeps personal tasks, and the commands can still change.
+Donna is at an early stage. Today it keeps tasks, and the commands can still change.
 
 ```bash
 donna add "Pay the rent" --due friday
-donna              # what needs attention now
+donna              # what needs attention today
 donna list         # everything open, in groups
 donna triage       # sort new and stale items, one key each
 donna done 1

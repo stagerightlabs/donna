@@ -15,7 +15,7 @@ const SOON_DAYS: i32 = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Group {
-    Now,
+    Today,
     Waiting,
     Stale,
     Soon,
@@ -28,7 +28,7 @@ pub enum Group {
 impl Group {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Now => "NOW",
+            Self::Today => "TODAY",
             Self::Waiting => "WAITING",
             Self::Stale => "STALE",
             Self::Soon => "SOON",
@@ -75,28 +75,36 @@ pub fn classify(item: &Item, now: &ZonedDateTime) -> Verdict {
     let in_progress = item.progress == Progress::InProgress;
     let soon = attention.urgency == Some(Urgency::Soon);
 
-    // A deadline beats a snooze.
-    if let Some(days) = due_in.filter(|days| *days <= 1) {
-        return Verdict { overdue: days < 0, ..Verdict::new(Group::Now, due_reason(days)) };
+    if let Some(days) = due_in.filter(|days| *days <= 0) {
+        return Verdict { overdue: days < 0, ..Verdict::new(Group::Today, due_reason(days)) };
     }
-    if let Some(back) = attention.attention_at {
-        if back > today {
-            let note = match days_between(today, back) {
-                1 => "until tomorrow".into(),
-                days => format!("for {days} days"),
-            };
-            return Verdict::prefixed(Group::Snoozed, "snoozed", note);
-        }
+    if let Some(day) = attention.planned_for {
+        return match days_between(day, today) {
+            // A change of time zone can put the day in the future.
+            ..=0 => Verdict::plain(Group::Today, "planned for today"),
+            1 => Verdict::new(Group::Today, "planned for yesterday".into()),
+            days => Verdict::new(Group::Today, format!("planned {days} days ago")),
+        };
+    }
+    if attention.attention_at.is_some_and(|back| back <= today) {
         return Verdict::new(
-            Group::Now,
+            Group::Today,
             match &attention.waiting_on {
                 Some(who) => format!("still waiting on {who}"),
                 None => "back from a snooze".into(),
             },
         );
     }
-    if attention.urgency == Some(Urgency::Now) {
-        return Verdict::plain(Group::Now, "marked now");
+    // One day of warning, whatever hides the item.
+    if due_in == Some(1) {
+        return Verdict::new(Group::Soon, due_reason(1));
+    }
+    if let Some(back) = attention.attention_at {
+        let note = match days_between(today, back) {
+            1 => "until tomorrow".into(),
+            days => format!("for {days} days"),
+        };
+        return Verdict::prefixed(Group::Snoozed, "snoozed", note);
     }
     if let Some(who) = &attention.waiting_on {
         return Verdict::prefixed(Group::Waiting, "waiting on", who.clone());
@@ -174,7 +182,8 @@ mod tests {
             ("due-today", Some("due today"), false),
             ("snoozed", Some("until tomorrow"), false),
             ("waiting-and-back", Some("still waiting on the bike shop"), false),
-            ("marked-now", None, false),
+            ("planned-today", None, false),
+            ("planned-yesterday", Some("planned for yesterday"), false),
             ("waiting", Some("Robin"), false),
             ("marked-soon", None, false),
             ("started", Some("in progress"), false),
@@ -192,6 +201,14 @@ mod tests {
         let now = at("2026-03-10T12:00[America/New_York]");
         let json = serde_json::to_value(classify(&blank(&now), &now)).unwrap();
         assert_eq!(json, serde_json::json!({ "group": "new", "reason": "not triaged yet" }));
+    }
+
+    #[test]
+    fn a_planned_day_in_the_future_counts_as_today() {
+        let now = at("2026-03-10T12:00[America/New_York]");
+        let mut item = blank(&now);
+        item.attention.planned_for = Some("2026-03-11".parse().unwrap());
+        assert_eq!(classify(&item, &now).reason, "planned for today");
     }
 
     #[test]
@@ -216,7 +233,7 @@ mod tests {
         let mut snoozed = blank(&before);
         snoozed.attention.attention_at = Some("2026-03-11".parse().unwrap());
         assert_eq!(classify(&snoozed, &before).group, Group::Snoozed);
-        assert_eq!(classify(&snoozed, &after).group, Group::Now);
+        assert_eq!(classify(&snoozed, &after).group, Group::Today);
 
         let mut started = blank(&before);
         started.progress = Progress::InProgress;

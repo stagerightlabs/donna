@@ -53,7 +53,6 @@ impl Serialize for ItemRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Urgency {
-    Now,
     Soon,
     Later,
 }
@@ -61,7 +60,6 @@ pub enum Urgency {
 impl Urgency {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Now => "now",
             Self::Soon => "soon",
             Self::Later => "later",
         }
@@ -80,6 +78,8 @@ pub enum Progress {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Attention {
     pub due: Option<Date>,
+    /// The day it was chosen for. An unfinished item keeps the day, which shows it is left over.
+    pub planned_for: Option<Date>,
     /// The day the item should come back. A future day is a snooze.
     pub attention_at: Option<Date>,
     pub urgency: Option<Urgency>,
@@ -91,7 +91,14 @@ pub struct Attention {
 impl Attention {
     /// The record of an item that nobody has triaged.
     pub fn new(last_touched: Timestamp) -> Self {
-        Self { due: None, attention_at: None, urgency: None, waiting_on: None, last_touched }
+        Self {
+            due: None,
+            planned_for: None,
+            attention_at: None,
+            urgency: None,
+            waiting_on: None,
+            last_touched,
+        }
     }
 }
 

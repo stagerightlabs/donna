@@ -1,11 +1,11 @@
 # Using Donna
 
-Donna keeps a list of your work and tells you what needs attention now, and why. This guide covers day-to-day use. For every flag and accepted value, run `donna <command> --help`.
+Donna keeps a list of your work and tells you what needs attention, and why. This guide covers day-to-day use. For every flag and accepted value, run `donna <command> --help`.
 
 ## Check what needs attention
 
 ```bash
-donna          # only what needs attention now
+donna          # only what needs attention today
 donna list     # everything open, in groups
 ```
 
@@ -13,13 +13,15 @@ Each item is in the first group that fits. The number beside it is what you type
 
 | Group | Holds |
 | --- | --- |
-| NOW | Overdue or due by tomorrow, back from a snooze, or marked `now` |
+| TODAY | Planned for today, left over from an earlier day, due today, overdue, or back from a snooze |
 | WAITING | Waiting on a person or event |
 | STALE | Started or marked `soon`, but untouched for 7 days |
 | SOON | Due within 7 days, marked `soon`, or started |
 | NEW | Not triaged yet |
 | LATER | Everything else |
 | SNOOZED | Hidden until a day you chose |
+
+Work that you planned and did not finish stays in TODAY, with a reason such as "planned for yesterday". It stays until you finish it or choose again.
 
 The last line counts the open items that are not printed. For `donna list`, those are the later and snoozed ones, and `donna list --all` prints them too.
 
@@ -32,10 +34,11 @@ In a terminal, long titles are cut to fit. A pipe or a file gets whole titles an
 ```bash
 donna add "Call the printer"
 donna add "Pay the rent" --due friday
+donna add "Water the plants" --today
 donna add "Review the plan" --soon --link plan.md
 ```
 
-A task with a deadline or `--soon` is already triaged. Any other task starts in NEW.
+A task with a deadline, `--today`, `--soon` or `--later` is already triaged. Any other task starts in NEW.
 
 A link is a row ID, a file or a URL. `donna open 3` shows a linked file in your viewer. For any other link, use `donna show 3`.
 
@@ -49,7 +52,7 @@ Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type 
 
 | Key | Use it when |
 | --- | --- |
-| `n` | It needs attention today |
+| `t` | You want to do it today |
 | `s` | It should happen in the next week or so |
 | `l` | It can wait, and you only want it counted |
 | `z` | You don't want to see it until a certain day. Enter alone means 3 days. |
@@ -60,13 +63,13 @@ Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type 
 
 Each answer is saved at once, so you can stop at any time.
 
-A started item stays in SOON when you mark it `later`. Snooze it instead to get it out of the way.
+A started item stays in SOON when you choose `later`. Snooze it instead to get it out of the way.
 
 ## Work on an item
 
 ```bash
 donna start 3                  # in progress
-donna set 3 --urgency later    # now, soon or later
+donna set 3 --today            # or --soon, or --later
 donna set 3 --due 2027-01-31   # or --no-due to remove the deadline
 donna done 3
 ```
@@ -79,9 +82,10 @@ donna snooze 3 monday    # hide it until Monday
 donna wait 3 "Sam"       # move it to WAITING
 ```
 
-- **A deadline beats a snooze.** An item due by tomorrow is in NOW, even when it is snoozed.
-- **To follow up on a wait, snooze the item too.** It is hidden until that day, then comes back to NOW as "still waiting on Sam".
-- **`start` or a new urgency ends a snooze or a wait.**
+- **A deadline beats a snooze or a wait.** The item is in SOON the day before its deadline, and in TODAY from the deadline on.
+- **To follow up on a wait, snooze the item too.** It is hidden until that day, then comes back to TODAY as "still waiting on Sam".
+- **Both take an item out of TODAY**, unless it is due today or overdue.
+- **`start`, `--today`, `--soon` and `--later` end a snooze or a wait.**
 
 ## Use the tmux popups
 
@@ -99,7 +103,7 @@ Each popup runs `donna`, then leaves a prompt open for the next command. Escape,
 Every command except `triage` takes `--json`. With it, Donna never prompts or opens another program.
 
 ```bash
-donna next --json | jq -r '.items[] | "\(.ref) \(.reason)"'
+donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 ```
 
 `donna list --json` includes the later items, but needs `--all` for the snoozed ones. The JSON can still change.
