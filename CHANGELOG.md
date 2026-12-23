@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 (2026-12-23)
+
+### Features
+
+- **cli:** show or set the next task ([#21](https://github.com/stagerightlabs/donna/pull/21))
+- **cli:** find tasks by words ([#20](https://github.com/stagerightlabs/donna/pull/20))
+- **cli:** reopen a finished task ([#19](https://github.com/stagerightlabs/donna/pull/19))
+- **cli:** say task instead of ref in the help ([#18](https://github.com/stagerightlabs/donna/pull/18))
+- **cli:** **Breaking:** give commands clearer names ([#17](https://github.com/stagerightlabs/donna/pull/17))
+- **cli:** show finished tasks ([#16](https://github.com/stagerightlabs/donna/pull/16))
+
 ## 0.4.0 (2026-12-23)
 
 ### Features
