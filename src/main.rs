@@ -94,6 +94,15 @@ enum Command {
         #[command(flatten)]
         scope: Scope,
     },
+    /// Show the first task in TODAY, or make a task the first
+    Next {
+        /// A task to put first, such as 3. If it is not in TODAY, this plans it for today, which
+        /// ends its snooze or wait
+        #[arg(value_name = "TASK", conflicts_with = "project")]
+        item_ref: Option<ItemRef>,
+        #[command(flatten)]
+        scope: Scope,
+    },
     /// Do a task in the next week or so, and end its snooze or wait
     Soon {
         /// The number at the start of a row, such as 3
@@ -250,7 +259,7 @@ enum Command {
 
 /// How `donna -h` groups the commands. Clap can only print them as one list.
 const COMMAND_GROUPS: [(&str, &[&str]); 5] = [
-    ("See", &["list", "find", "show", "history", "projects"]),
+    ("See", &["next", "list", "find", "show", "history", "projects"]),
     ("Decide", &["plan", "triage", "today", "soon", "later", "snooze", "wait"]),
     ("Work", &["start", "done", "reopen", "rank"]),
     ("Change", &["add", "edit", "delete"]),
@@ -301,12 +310,15 @@ fn scope(cli: &mut Cli) -> Option<Project> {
     let before = cli.scope.project.take();
     let after = match &mut cli.command {
         None => None,
-        Some(Command::Today { item_ref: Some(_), .. }) if before.is_some() => {
+        Some(
+            Command::Today { item_ref: Some(_), .. } | Command::Next { item_ref: Some(_), .. },
+        ) if before.is_some() => {
             let message = "--project only filters the list, so it can't be used with a task";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
         Some(
             Command::Today { scope, .. }
+            | Command::Next { scope, .. }
             | Command::List { scope, .. }
             | Command::Find { scope, .. }
             | Command::History { scope, .. }
@@ -315,7 +327,7 @@ fn scope(cli: &mut Cli) -> Option<Project> {
         ) => scope.project.take(),
         Some(Command::Rank { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
-            let message = "before a command, --project works only with today, list, find, history, \
+            let message = "before a command, --project works only with today, next, list, find, history, \
                            plan, triage and rank";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
@@ -361,6 +373,12 @@ fn run(mut cli: Cli) -> Result<()> {
         }
         Command::Today { item_ref: Some(item_ref), .. } => {
             write_result(&mut out, text, "Set", &app.choose(&item_ref, Choice::Today)?)?
+        }
+        Command::Next { item_ref, .. } => {
+            if let Some(item_ref) = item_ref {
+                app.put_first(&item_ref)?;
+            }
+            write_next(&mut out, &app, project, cli.json, style)?;
         }
         Command::Soon { item_ref } => {
             write_result(&mut out, text, "Set", &app.choose(&item_ref, Choice::Soon)?)?
@@ -507,6 +525,28 @@ fn write_today(
     let today = entries.iter().filter(|entry| entry.group().is_some_and(is_today)).count();
     entries.splice(today..today, done);
     print::groups(out, &entries, is_today, project, style)?;
+    Ok(())
+}
+
+fn write_next(
+    out: &mut impl Write,
+    app: &App,
+    project: Option<&Project>,
+    json: bool,
+    style: Style,
+) -> Result<()> {
+    let entries = app.today(project)?;
+    if json {
+        writeln!(out, "{}", json!(entries.first()))?;
+    } else if let Some((first, rest)) = entries.split_first() {
+        print::next(out, first, rest, style)?;
+    } else {
+        let is_done = !app.history(project, Some(1))?.entries.is_empty();
+        let state = if is_done { "left" } else { "planned" };
+        let flag = project.map(|project| format!(" -p {project}")).unwrap_or_default();
+        let scope = print::scope(project);
+        writeln!(out, "  Nothing is {state} for today{scope}. To choose: donna plan{flag}")?;
+    }
     Ok(())
 }
 

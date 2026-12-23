@@ -11,6 +11,7 @@ use crate::app::{Deleted, Entry, Finished, Found, History, Projects, Reopened};
 use crate::item::{Item, Place, Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
+use crate::walk::from_home;
 
 const INDENT: usize = 2;
 /// Between the number, the place and the title.
@@ -257,6 +258,29 @@ pub fn found(
     }
     if hidden > 0 {
         writeln!(out, "\n  {}", style.dim(&format!("{hidden} done")))?;
+    }
+    Ok(())
+}
+
+/// Prints the first item of TODAY with its link in full, and then counts the rest.
+pub fn next(out: &mut impl Write, first: &Entry, rest: &[Entry], style: Style) -> io::Result<()> {
+    let mut entry = first.clone();
+    // A row ID is short enough to stay beside the title.
+    let link = entry.item.link.take_if(|link| !is_row_id(link));
+    // There is only one title, so it is never cut.
+    let columns = Columns::new(&[&entry], About::Everything, None);
+    columns.row(out, &entry, style)?;
+    if let Some(link) = link {
+        let indent = INDENT + columns.item_ref + SMALL_GAP;
+        writeln!(out, "{:indent$}{}", "", style.dim(&from_home(link)))?;
+    }
+    if !rest.is_empty() {
+        let is_overdue = |entry: &&Entry| entry.verdict.as_ref().is_some_and(|v| v.overdue);
+        let overdue = match rest.iter().filter(is_overdue).count() {
+            0 => String::new(),
+            count => format!(", {count} overdue"),
+        };
+        writeln!(out, "\n  {}", style.dim(&format!("{} more today{overdue}", rest.len())))?;
     }
     Ok(())
 }

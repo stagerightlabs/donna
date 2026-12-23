@@ -85,7 +85,9 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["open", "1"],
         &["move", "1", "p1"],
         &["add", "Two", "--soon", "--later"],
-        &["next"],
+        &["next", "p1"],
+        &["next", "1", "-p", "home"],
+        &["-p", "home", "next", "1"],
         &["done", "p1"],
         &["rank", "1", "1"],
         &["rank", "p1", "p2"],
@@ -335,6 +337,48 @@ fn an_import_does_not_reuse_the_number_of_a_deleted_task() {
     new.json(&["import", "backup.json"]);
     assert_eq!(new.json(&["show", "1"])["reason"], "task:2 was deleted");
     assert_eq!(new.json(&["add", "Something else"])["ref"], "task:3");
+}
+
+#[test]
+fn next_shows_or_sets_the_first_task() {
+    let donna = Donna::new();
+    let empty = "  Nothing is planned for today. To choose: donna plan\n";
+    assert_eq!(donna.text(&["next"], 0).0, empty);
+    assert_eq!(donna.json(&["next"]), Value::Null);
+
+    std::fs::write(donna.home.path().join("tap.md"), "").unwrap();
+    donna.json(&["add", "Fix the tap", "--today", "-p", "home", "--link", "tap.md"]);
+    let text = donna.text(&["next"], 0).0;
+    assert!(text.starts_with("  1.  P1  home: Fix the tap\n      "), "{text}");
+    assert!(text.ends_with("/tap.md\n"), "{text}");
+
+    donna.json(&["add", "Pay the rent", "--due", "2026-01-01"]);
+    donna.json(&["add", "Oil the gate", "-p", "garden", "--link", "ENG-245"]);
+    assert!(donna.text(&["next"], 0).0.ends_with("\n\n  1 more today, 1 overdue\n"));
+
+    // It joins TODAY, which ends its snooze.
+    donna.json(&["snooze", "3"]);
+    let text = donna.text(&["next", "3"], 0).0;
+    assert_eq!(text, "  3.  P1  garden: Oil the gate  ENG-245\n\n  2 more today, 1 overdue\n");
+    assert_eq!(order(&donna, &["today"]), ["3:P1", "1:P2", "2:P3"]);
+    assert_eq!(donna.json(&["show", "3"])["attention_at"], Value::Null);
+    assert_eq!(donna.json(&["next", "-p", "home"])["ref"], "task:1");
+
+    // One that is there already keeps its wait.
+    donna.json(&["wait", "2", "Sam"]);
+    let next = donna.json(&["next", "2"]);
+    assert_eq!((&next["ref"], &next["waiting_on"]), (&"task:2".into(), &"Sam".into()));
+    assert_eq!(next["planned_for"], Value::Null);
+    assert_eq!(next["priority"], 1);
+
+    for id in ["1", "2", "3"] {
+        donna.json(&["done", id]);
+    }
+    assert!(donna.text(&["next"], 0).0.starts_with("  Nothing is left for today."));
+    let text = donna.text(&["next", "-p", "garden"], 0).0;
+    assert_eq!(text, "  Nothing is left for today in garden. To choose: donna plan -p garden\n");
+    assert!(donna.text(&["next", "1"], 1).1.contains("donna reopen 1"));
+    assert!(donna.text(&["next", "9"], 1).1.contains("does not exist"));
 }
 
 #[test]
