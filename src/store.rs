@@ -56,11 +56,23 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE attention ADD COLUMN project TEXT;
 ",
+    // The first order is the one that TODAY had before: by deadline, then age.
+    "
+    ALTER TABLE attention ADD COLUMN position INTEGER;
+    UPDATE attention SET position = numbered.position
+    FROM (
+        SELECT a.ref, row_number() OVER (ORDER BY a.due IS NULL, a.due, t.id) AS position
+        FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id
+        WHERE t.done_at IS NULL
+    ) AS numbered
+    WHERE attention.ref = numbered.ref;
+",
 ];
 
 const SELECT_TASK: &str = "
     SELECT t.id, t.title, t.link, t.created_at, t.done_at, t.in_progress,
-           a.due, a.planned_for, a.attention_at, a.urgency, a.waiting_on, a.project, a.last_touched
+           a.due, a.planned_for, a.attention_at, a.urgency, a.waiting_on, a.project, a.last_touched,
+           a.position
     FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -86,6 +98,7 @@ impl Store {
         Ok(Self { conn })
     }
 
+    /// Adds a task at the bottom of the order.
     pub fn add_task(
         &mut self,
         title: &str,
@@ -99,17 +112,35 @@ impl Store {
             params![title, link, created_at.to_string()],
         )?;
         let item_ref = ItemRef::Task(tx.last_insert_rowid());
-        save_attention(&tx, &item_ref, attention)?;
+        let last: i64 =
+            tx.query_row("SELECT coalesce(max(position), 0) FROM attention", [], |row| row.get(0))?;
+        let attention = Attention { position: Some(last + 1), ..attention.clone() };
+        save_attention(&tx, &item_ref, &attention)?;
         tx.commit()?;
         self.task(&item_ref)?.context("the new task is missing")
     }
 
-    /// Open tasks, oldest first.
+    /// Open tasks, in their shared order.
     pub fn open_tasks(&self) -> Result<Vec<Item>> {
-        let mut query =
-            self.conn.prepare(&format!("{SELECT_TASK} WHERE t.done_at IS NULL ORDER BY t.id"))?;
-        let items = query.query_map([], read_task)?.collect::<Result<_, _>>()?;
-        Ok(items)
+        find_open_tasks(&self.conn)
+    }
+
+    /// Lets `change` put the open tasks in a new order, inside one write lock.
+    /// It must return the ref of each one. Nothing is saved when it fails.
+    pub fn reorder(
+        &mut self,
+        change: impl FnOnce(Vec<Item>) -> Result<Vec<ItemRef>>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let order = change(find_open_tasks(&tx)?)?;
+        for (i, item_ref) in order.iter().enumerate() {
+            tx.execute(
+                "UPDATE attention SET position = ?2 WHERE ref = ?1",
+                params![item_ref.to_string(), i as i64 + 1],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn task(&self, item_ref: &ItemRef) -> Result<Option<Item>> {
@@ -148,7 +179,7 @@ impl Store {
         )?;
         if changed == 1 {
             tx.execute(
-                "UPDATE attention SET last_touched = ?2 WHERE ref = ?1",
+                "UPDATE attention SET last_touched = ?2, position = NULL WHERE ref = ?1",
                 params![item_ref.to_string(), now.to_string()],
             )?;
         }
@@ -189,7 +220,7 @@ impl Store {
         let attention = tx
             .prepare(
                 "SELECT ref, due, planned_for, attention_at, urgency, waiting_on, project,
-                        last_touched
+                        last_touched, position
                  FROM attention ORDER BY length(ref), ref",
             )?
             .query_map([], |row| {
@@ -278,8 +309,9 @@ fn version(conn: &Connection) -> Result<usize> {
 
 fn save_attention(conn: &Connection, item_ref: &ItemRef, attention: &Attention) -> Result<()> {
     conn.execute(
-        "REPLACE INTO attention (ref, due, planned_for, attention_at, urgency, waiting_on, project, last_touched)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "REPLACE INTO attention (ref, due, planned_for, attention_at, urgency, waiting_on, project,
+                                 last_touched, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             item_ref.to_string(),
             attention.due.map(|date| date.to_string()),
@@ -289,9 +321,16 @@ fn save_attention(conn: &Connection, item_ref: &ItemRef, attention: &Attention) 
             attention.waiting_on,
             attention.project.as_ref().map(|project| project.to_string()),
             attention.last_touched.to_string(),
+            attention.position,
         ],
     )?;
     Ok(())
+}
+
+fn find_open_tasks(conn: &Connection) -> Result<Vec<Item>> {
+    let query = format!("{SELECT_TASK} WHERE t.done_at IS NULL ORDER BY a.position, t.id");
+    let items = conn.prepare(&query)?.query_map([], read_task)?.collect::<Result<_, _>>()?;
+    Ok(items)
 }
 
 fn find_task(conn: &Connection, item_ref: &ItemRef) -> Result<Option<Item>> {
@@ -312,7 +351,7 @@ fn read_task(row: &Row) -> rusqlite::Result<Item> {
     })
 }
 
-/// Reads the columns from `due` to `last_touched`. `due` is column `first`.
+/// Reads the columns from `due` to `position`. `due` is column `first`.
 fn read_attention(row: &Row, first: usize) -> rusqlite::Result<Attention> {
     Ok(Attention {
         due: parse_optional(row, first, str::parse)?,
@@ -322,6 +361,7 @@ fn read_attention(row: &Row, first: usize) -> rusqlite::Result<Attention> {
         waiting_on: row.get(first + 4)?,
         project: parse_optional(row, first + 5, str::parse)?,
         last_touched: parse(row, first + 6, str::parse)?,
+        position: row.get(first + 7)?,
     })
 }
 
@@ -396,6 +436,7 @@ mod tests {
             waiting_on: Some("Sam".into()),
             project: Some("home".parse().unwrap()),
             last_touched: at("2026-01-03T00:00:00Z"),
+            position: Some(1),
         };
         let updated = store.update_task(&added.item_ref, |item| {
             item.progress = Progress::InProgress;
@@ -432,7 +473,8 @@ mod tests {
         let items = Store::open(&path).unwrap().open_tasks().unwrap();
         assert_eq!((items.len(), items[0].title.as_str()), (1, "old"));
         assert_eq!(items[0].progress, Progress::NotStarted);
-        assert_eq!(items[0].attention, Attention::new(at("2026-01-02T03:04:05Z")));
+        let attention = Attention::new(at("2026-01-02T03:04:05Z"));
+        assert_eq!(items[0].attention, Attention { position: Some(1), ..attention });
     }
 
     #[test]
@@ -464,10 +506,12 @@ mod tests {
             waiting_on: Some("Sam".into()),
             project: None,
             last_touched: touched,
+            position: Some(1),
         };
         assert_eq!((&items[0].attention, items[0].progress), (&expected, Progress::InProgress));
         let mut soon = Attention::new(at("2026-01-06T12:00:00Z"));
         soon.urgency = Some(Urgency::Soon);
+        soon.position = Some(2);
         assert_eq!(items[1].attention, soon);
     }
 
@@ -515,6 +559,91 @@ mod tests {
         let error = store.import(&good).unwrap_err().to_string();
         assert!(error.contains("donna.db has tasks"), "{error}");
         assert_eq!(store.export().unwrap(), before);
+    }
+
+    #[test]
+    fn an_upgrade_orders_open_tasks_by_deadline_then_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("donna.db");
+        let old = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..4] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.execute_batch(
+            "INSERT INTO tasks (title, created_at, done_at)
+             VALUES ('a', '2026-01-02T03:04:05Z', NULL), ('b', '2026-01-02T03:04:05Z', NULL),
+                    ('c', '2026-01-02T03:04:05Z', '2026-01-03T03:04:05Z'),
+                    ('d', '2026-01-02T03:04:05Z', NULL), ('e', '2026-01-02T03:04:05Z', NULL);
+             INSERT INTO attention (ref, due, last_touched)
+             VALUES ('task:1', NULL, '2026-01-05T12:00:00Z'),
+                    ('task:2', '2026-03-01', '2026-01-05T12:00:00Z'),
+                    ('task:3', '2026-01-01', '2026-01-05T12:00:00Z'),
+                    ('task:4', NULL, '2026-01-05T12:00:00Z'),
+                    ('task:5', '2026-02-01', '2026-01-05T12:00:00Z');
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(titles(&store), ["e", "b", "a", "d"]);
+        assert_eq!(store.task(&ItemRef::Task(3)).unwrap().unwrap().attention.position, None);
+    }
+
+    fn titles(store: &Store) -> Vec<String> {
+        store.open_tasks().unwrap().into_iter().map(|item| item.title).collect()
+    }
+
+    #[test]
+    fn new_tasks_go_to_the_bottom_and_finished_ones_leave_the_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("donna.db")).unwrap();
+        let created = at("2026-01-02T03:04:05Z");
+        for title in ["a", "b", "c"] {
+            store.add_task(title, None, created, &Attention::new(created)).unwrap();
+        }
+        let to_refs = |items: Vec<Item>| items.into_iter().rev().map(|i| i.item_ref).collect();
+        store.reorder(|items| Ok(to_refs(items))).unwrap();
+        assert_eq!(titles(&store), ["c", "b", "a"]);
+        assert!(store.reorder(|_| bail!("no")).is_err());
+
+        store.finish_task(&ItemRef::Task(3), created).unwrap();
+        store.add_task("d", None, created, &Attention::new(created)).unwrap();
+        assert_eq!(titles(&store), ["b", "a", "d"]);
+        assert_eq!(store.task(&ItemRef::Task(3)).unwrap().unwrap().attention.position, None);
+    }
+
+    #[test]
+    fn moves_at_the_same_time_do_not_mix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("donna.db");
+        let epoch = Timestamp::UNIX_EPOCH;
+        for _ in 0..6 {
+            let mut store = Store::open(&path).unwrap();
+            store.add_task("task", None, epoch, &Attention::new(epoch)).unwrap();
+        }
+        std::thread::scope(|scope| {
+            for by in 1..=4 {
+                let path = &path;
+                scope.spawn(move || {
+                    let mut store = Store::open(path).unwrap();
+                    for _ in 0..5 {
+                        let turn = |items: Vec<Item>| {
+                            let mut refs: Vec<_> = items.into_iter().map(|i| i.item_ref).collect();
+                            refs.rotate_left(by);
+                            Ok(refs)
+                        };
+                        store.reorder(turn).unwrap();
+                    }
+                });
+            }
+        });
+        // The turns add up to 50, and 50 turns of six items is the same as 2.
+        let items = Store::open(&path).unwrap().open_tasks().unwrap();
+        let order: Vec<_> = items.iter().map(|item| item.item_ref.short()).collect();
+        assert_eq!(order, ["3", "4", "5", "6", "1", "2"]);
+        let positions: Vec<_> = items.iter().filter_map(|i| i.attention.position).collect();
+        assert_eq!(positions, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

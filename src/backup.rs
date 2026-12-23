@@ -4,7 +4,7 @@
 //! backups. When a release changes the fields, it raises `FORMAT` once, keeps the old types, and
 //! converts each format to the next one.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
@@ -61,9 +61,11 @@ pub struct AttentionRecord {
     #[serde(deserialize_with = "Option::deserialize")]
     pub project: Option<Project>,
     pub last_touched: Timestamp,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub position: Option<i64>,
 }
 
-/// Format 1 had no projects.
+/// Format 1 had no projects and no order.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AttentionRecordV1 {
@@ -93,7 +95,8 @@ impl From<AttentionRecordV1> for AttentionRecord {
             waiting_on,
             last_touched,
         } = old;
-        let project = None;
+        // `parse` sets the position, which depends on the other tasks.
+        let (project, position) = (None, None);
         Self {
             item_ref,
             due,
@@ -103,6 +106,7 @@ impl From<AttentionRecordV1> for AttentionRecord {
             waiting_on,
             project,
             last_touched,
+            position,
         }
     }
 }
@@ -118,6 +122,7 @@ impl AttentionRecord {
             waiting_on,
             project,
             last_touched,
+            position,
         } = attention;
         Self {
             item_ref,
@@ -128,6 +133,7 @@ impl AttentionRecord {
             waiting_on,
             project,
             last_touched,
+            position,
         }
     }
 
@@ -140,6 +146,7 @@ impl AttentionRecord {
             waiting_on: self.waiting_on.clone(),
             project: self.project.clone(),
             last_touched: self.last_touched,
+            position: self.position,
         }
     }
 }
@@ -167,13 +174,15 @@ impl Backup {
             1 => {
                 let old: Backup<AttentionRecordV1> = serde_json::from_str(text).context(DAMAGED)?;
                 let attention = old.attention.into_iter().map(Into::into).collect();
-                Self {
+                let mut backup = Self {
                     format: FORMAT,
                     donna_version: old.donna_version,
                     exported_at: old.exported_at,
                     tasks: old.tasks,
                     attention,
-                }
+                };
+                backup.put_in_order();
+                backup
             }
             FORMAT => serde_json::from_str(text).context(DAMAGED)?,
             newer if newer > FORMAT => {
@@ -183,6 +192,22 @@ impl Backup {
         };
         backup.check().context(DAMAGED)?;
         Ok(backup)
+    }
+
+    /// Orders the open tasks as the database migration does: by deadline, then age.
+    fn put_in_order(&mut self) {
+        let open = self.open_refs();
+        let mut records: Vec<_> =
+            self.attention.iter_mut().filter(|record| open.contains(&record.item_ref)).collect();
+        records.sort_by_key(|record| (record.due.is_none(), record.due, record.item_ref.clone()));
+        for (record, position) in records.into_iter().zip(1..) {
+            record.position = Some(position);
+        }
+    }
+
+    fn open_refs(&self) -> BTreeSet<ItemRef> {
+        let open = self.tasks.iter().filter(|task| task.done_at.is_none());
+        open.map(|task| ItemRef::Task(task.id)).collect()
     }
 
     /// Finds what the database would hide or accept in silence.
@@ -219,6 +244,20 @@ impl Backup {
         // A task without a record would never be listed.
         if let Some(item_ref) = tasks.difference(&attention).min() {
             bail!("{item_ref} has no attention record");
+        }
+        let open = self.open_refs();
+        let mut positions = HashSet::new();
+        for AttentionRecord { item_ref, position, .. } in &self.attention {
+            match position {
+                None if open.contains(item_ref) => bail!("{item_ref} has no position"),
+                Some(_) if !open.contains(item_ref) => {
+                    bail!("{item_ref} is finished but has a position")
+                }
+                Some(position) if !positions.insert(position) => {
+                    bail!("{item_ref} has the same position as another task")
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -260,17 +299,19 @@ mod tests {
     }
 
     #[test]
-    fn format_1_has_no_projects() {
+    fn format_1_has_no_projects_and_no_order() {
         let text = include_str!("../tests/data/export-v1.json");
         let backup = Backup::parse(text).unwrap();
         assert_eq!((backup.format, backup.tasks.len(), backup.attention.len()), (FORMAT, 3, 3));
         assert!(backup.attention.iter().all(|record| record.project.is_none()));
+        let positions: Vec<_> = backup.attention.iter().map(|record| record.position).collect();
+        assert_eq!(positions, [Some(1), None, Some(2)]);
         assert!(backup.attention[0].due.is_some() && backup.attention[0].waiting_on.is_some());
 
         let mut mixed = sample();
         mixed["format"] = json!(1);
         let error = format!("{:#}", Backup::parse(&mixed.to_string()).unwrap_err());
-        assert!(error.contains("unknown field `project`"), "{error}");
+        assert!(error.contains("unknown field"), "{error}");
     }
 
     #[test]
@@ -307,6 +348,9 @@ mod tests {
             (error(|v| v["tasks"][0]["title"] = json!("a\nb")), "the title of task:1 "),
             (error(|v| v["tasks"][0]["link"] = json!("a\u{1b}")), "the link of task:1 "),
             (error(|v| v["attention"][0]["waiting_on"] = json!(" ")), "what task:1 waits on"),
+            (error(|v| v["attention"][0]["position"] = json!(null)), "task:1 has no position"),
+            (error(|v| v["attention"][1]["position"] = json!(3)), "task:2 is finished but"),
+            (error(|v| v["attention"][0]["position"] = json!(1)), "same position as another"),
             (error(|v| copy_first(v, "tasks")), "task:1 is there twice"),
             (error(|v| copy_first(v, "attention")), "task:1 has two attention records"),
             (error(|v| _ = v["tasks"].as_array_mut().unwrap().remove(0)), "task:1 has an att"),

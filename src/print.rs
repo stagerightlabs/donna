@@ -6,11 +6,13 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::app::{Entry, Projects};
-use crate::item::{Progress, Project};
+use crate::item::{Place, Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
 
-const INDENT: usize = 4;
+const INDENT: usize = 2;
+/// Between the number, the place and the title.
+const SMALL_GAP: usize = 2;
 const GAP: usize = 3;
 /// A narrow terminal cuts the notes to this width before it cuts any title.
 const NOTE_WIDTH: usize = 30;
@@ -50,7 +52,8 @@ pub fn groups(
 ) -> io::Result<()> {
     let is_shown = |entry: &Entry| entry.group().is_some_and(&shown);
     let rows: Vec<_> = entries.iter().filter(|entry| is_shown(entry)).collect();
-    let columns = Columns::new(&rows, project.is_none(), style.width);
+    let about = if project.is_some() { About::Group } else { About::Everything };
+    let columns = Columns::new(&rows, about, style.width);
     if let Some(project) = project.filter(|_| !rows.is_empty()) {
         writeln!(out, "  {}{project}\n", style.dim("Project  "))?;
     }
@@ -85,45 +88,104 @@ pub fn groups(
     Ok(())
 }
 
+/// Prints one project as a single list, in the order of `App::project_list`. The snoozed items
+/// are only counted, unless `all` is set.
+pub fn project(
+    out: &mut impl Write,
+    entries: &[Entry],
+    project: &Project,
+    all: bool,
+    style: Style,
+) -> io::Result<()> {
+    writeln!(out, "  {}{project}\n", style.dim("Project  "))?;
+    let is_shown = |entry: &&Entry| all || entry.group() != Some(Group::Snoozed);
+    let rows: Vec<_> = entries.iter().filter(is_shown).collect();
+    let columns = Columns::new(&rows, About::Project, style.width);
+    for (i, entry) in rows.iter().enumerate() {
+        if i > 0 && entry.priority.is_none() && rows[i - 1].priority.is_some() {
+            writeln!(out)?;
+        }
+        columns.row(out, entry, style)?;
+    }
+    let hidden = entries.len() - rows.len();
+    if hidden > 0 {
+        if !rows.is_empty() {
+            write!(out, "\n\n")?;
+        }
+        writeln!(out, "  {}", style.dim(&format!("{hidden} snoozed")))?;
+    }
+    Ok(())
+}
+
+/// What the text around a row already says, so the row does not.
+#[derive(Clone, Copy, PartialEq)]
+enum About {
+    /// Groups of items from any project. Each row names its project.
+    Everything,
+    /// Groups of items from one project.
+    Group,
+    /// One project with no groups. Each row has its full reason.
+    Project,
+}
+
 /// The widths that every row of one list shares.
 struct Columns {
     item_ref: usize,
+    /// Zero when no row has a place, and then there is no such column.
+    place: usize,
     title: usize,
     note: usize,
-    /// The room after the ref, or `None` when nothing should be cut.
+    /// The room for the title and note, or `None` when nothing should be cut.
     room: Option<usize>,
-    with_project: bool,
+    about: About,
 }
 
 impl Columns {
-    fn new(rows: &[&Entry], with_project: bool, line: Option<usize>) -> Self {
-        let item_ref =
-            rows.iter().map(|entry| width(&entry.item.item_ref.short())).max().unwrap_or(0);
+    fn new(rows: &[&Entry], about: About, line: Option<usize>) -> Self {
+        let item_ref = rows.iter().map(|entry| width(&number(entry))).max().unwrap_or(0);
+        let place = rows.iter().filter_map(|entry| Some(width(&place(entry)?))).max().unwrap_or(0);
+        let mut columns = Self { item_ref, place, title: 0, note: 0, room: None, about };
         // A title with no note beside it can use the whole line, so it does not count here.
-        let noted =
-            rows.iter().filter_map(|entry| Some((Title::new(entry, with_project), note(entry)?)));
-        let (mut title, mut note) = noted.fold((0, 0), |(title, note), (this_title, this_note)| {
-            (title.max(this_title.width()), note.max(width(this_note)))
-        });
-        let room =
-            line.map(|line| line.saturating_sub(INDENT + item_ref + GAP).max(MIN_TITLE_WIDTH));
-        match room.map(|room| room.saturating_sub(GAP)) {
-            None => title = title.min(MAX_TITLE_COLUMN),
+        for entry in rows {
+            if let Some(note) = columns.note_of(entry) {
+                columns.title = columns.title.max(columns.title_of(entry).width());
+                columns.note = columns.note.max(width(note));
+            }
+        }
+        let start = INDENT + item_ref + SMALL_GAP + if place > 0 { place + SMALL_GAP } else { 0 };
+        columns.room = line.map(|line| line.saturating_sub(start).max(MIN_TITLE_WIDTH));
+        let (title, note) = (columns.title, columns.note);
+        match columns.room.map(|room| room.saturating_sub(GAP)) {
+            None => columns.title = title.min(MAX_TITLE_COLUMN),
             Some(room) if title + note > room => {
-                note = note.min(NOTE_WIDTH);
-                title = title.min(room.saturating_sub(note).max(MIN_TITLE_WIDTH));
-                note = note.min(room.saturating_sub(title));
+                let note = note.min(NOTE_WIDTH);
+                columns.title = title.min(room.saturating_sub(note).max(MIN_TITLE_WIDTH));
+                columns.note = note.min(room.saturating_sub(columns.title));
             }
             Some(_) => {}
         }
-        Self { item_ref, title, note, room, with_project }
+        columns
+    }
+
+    fn title_of(&self, entry: &Entry) -> Title {
+        Title::new(entry, self.about == About::Everything)
+    }
+
+    fn note_of<'a>(&self, entry: &'a Entry) -> Option<&'a str> {
+        let verdict = entry.verdict.as_ref()?;
+        if self.about == About::Project { Some(&verdict.reason) } else { verdict.note.as_deref() }
     }
 
     fn row(&self, out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<()> {
-        let item_ref = format!("{:>1$}", entry.item.item_ref.short(), self.item_ref);
-        write!(out, "{:INDENT$}{}{:GAP$}", "", style.dim(&item_ref), "")?;
-        let title = Title::new(entry, self.with_project);
-        let Some(note) = note(entry) else {
+        let item_ref = format!("{:>1$}", number(entry), self.item_ref);
+        write!(out, "{:INDENT$}{}{:SMALL_GAP$}", "", style.dim(&item_ref), "")?;
+        if self.place > 0 {
+            let place = place(entry).unwrap_or_default();
+            let padding = self.place - width(&place) + SMALL_GAP;
+            write!(out, "{}{:padding$}", style.bold(&place), "")?;
+        }
+        let title = self.title_of(entry);
+        let Some(note) = self.note_of(entry) else {
             return writeln!(out, "{}", title.cut(self.room).styled(style));
         };
         let title = title.cut(self.room.map(|_| self.title));
@@ -133,6 +195,15 @@ impl Columns {
         let padding = self.title.saturating_sub(title.width()) + GAP;
         writeln!(out, "{}{:padding$}{note}", title.styled(style), "")
     }
+}
+
+/// The number that names the item. The period tells it apart from the place.
+fn number(entry: &Entry) -> String {
+    format!("{}.", entry.item.item_ref.short())
+}
+
+fn place(entry: &Entry) -> Option<String> {
+    entry.priority.map(|number| Place(number).to_string())
 }
 
 /// Prints a row for each project, and then a count of the items with none.
@@ -163,10 +234,6 @@ pub fn projects(out: &mut impl Write, list: &Projects, style: Style) -> io::Resu
 /// Names the project at the end of a sentence, such as "Nothing is open in relay."
 pub fn scope(project: Option<&Project>) -> String {
     project.map(|project| format!(" in {project}")).unwrap_or_default()
-}
-
-fn note(entry: &Entry) -> Option<&str> {
-    entry.verdict.as_ref()?.note.as_deref()
 }
 
 /// A title with its project, and a mark that says the item has a link.
@@ -284,19 +351,22 @@ mod tests {
         let reason = "the full reason".into();
         let overdue = note.is_some_and(|note| note.starts_with("overdue"));
         let verdict = Verdict { group, reason, note: note.map(Into::into), overdue };
-        Entry { item, verdict: Some(verdict) }
+        Entry { item, verdict: Some(verdict), priority: None }
     }
 
     fn sample() -> Vec<Entry> {
         use Group::*;
         let long = "Refresh the settings screen so that long names wrap and stay readable";
-        vec![
+        let mut entries = vec![
             entry(1, "Return the books", Some("/tmp/a.md"), Today, Some("overdue by 3 days")),
             entry(12, "Fix the tap", Some("ENG-245"), Today, None),
             entry(3, long, Some("https://example.test/"), Soon, Some("due in 5 days")),
             entry(4, "Build a kite", None, Later, None),
             entry(5, "Sort photos", None, Snoozed, Some("for 3 days")),
-        ]
+        ];
+        entries[0].priority = Some(1);
+        entries[1].priority = Some(2);
+        entries
     }
 
     fn open_groups(entries: &[Entry], style: Style) -> String {
@@ -310,13 +380,13 @@ mod tests {
     fn a_pipe_gets_whole_titles() {
         let expected = "  TODAY  2
 
-     1   Return the books ↗                                             overdue by 3 days
-    12   Fix the tap  ENG-245
+   1.  P1  Return the books ↗                                             overdue by 3 days
+  12.  P2  Fix the tap  ENG-245
 
 
   SOON  1
 
-     3   Refresh the settings screen so that long names wrap and stay readable ↗   due in 5 days
+   3.      Refresh the settings screen so that long names wrap and stay readable ↗   due in 5 days
 
 
   1 later · 1 snoozed
@@ -328,13 +398,13 @@ mod tests {
     fn a_terminal_gets_titles_that_fit() {
         let expected = "  TODAY  2
 
-     1   Return the books ↗                                    overdue by 3 days
-    12   Fix the tap  ENG-245
+   1.  P1  Return the books ↗                                  overdue by 3 days
+  12.  P2  Fix the tap  ENG-245
 
 
   SOON  1
 
-     3   Refresh the settings screen so that long names w… ↗   due in 5 days
+   3.      Refresh the settings screen so that long names… ↗   due in 5 days
 
 
   1 later · 1 snoozed
@@ -351,8 +421,8 @@ mod tests {
             }
         }
         let text = open_groups(&sample(), Style::new(false, Some(40)));
-        assert!(text.contains("     1   Return the books ↗     overdue…\n"), "{text}");
-        assert!(text.contains("     3   Refresh the setti… ↗   due in…\n"), "{text}");
+        assert!(text.contains("   1.  P1  Return the books ↗     overd…\n"), "{text}");
+        assert!(text.contains("   3.      Refresh the setti… ↗   due i…\n"), "{text}");
     }
 
     #[test]
@@ -387,7 +457,7 @@ mod tests {
         let project: Project = "garden-and-orchard".parse().unwrap();
         entries[0].item.attention.project = Some(project.clone());
         let text = open_groups(&entries, Style::new(false, None));
-        assert!(text.contains("     1   garden-and-orchard: Return the books ↗   "), "{text}");
+        assert!(text.contains("   1.  P1  garden-and-orchard: Return the books ↗   "), "{text}");
         for columns in [40, 50, 80] {
             for line in open_groups(&entries, Style::new(false, Some(columns))).lines() {
                 assert!(width(line) <= columns, "{columns}: {line}");
@@ -399,9 +469,48 @@ mod tests {
         let mut out = Vec::new();
         let plain = Style::new(false, None);
         groups(&mut out, &entries[..1], |_| true, Some(&project), plain).unwrap();
-        let expected = "  Project  garden-and-orchard\n\n  TODAY  1\n\n    \
-                        1   Return the books ↗   overdue by 3 days\n";
+        let expected = "  Project  garden-and-orchard\n\n  TODAY  1\n\n  \
+                      1.  P1  Return the books ↗   overdue by 3 days\n";
         assert_eq!(String::from_utf8(out).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_project_is_one_list_with_the_unnumbered_items_last() {
+        let project_name: Project = "garden".parse().unwrap();
+        let print = |entries: &[Entry], all, width| {
+            let mut out = Vec::new();
+            project(&mut out, entries, &project_name, all, Style::new(false, width)).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let mut entries = vec![
+            entry(103, "Oil the gate", None, Group::Today, None),
+            entry(4, "Build a kite", None, Group::Later, None),
+            entry(9, "Book the band", None, Group::Waiting, Some("Robin")),
+            entry(5, "Sort photos", None, Group::Snoozed, Some("for 3 days")),
+        ];
+        entries[0].priority = Some(9);
+        entries[1].priority = Some(10);
+        let expected = "  Project  garden
+
+  103.  P9   Oil the gate    the full reason
+    4.  P10  Build a kite    the full reason
+
+    9.       Book the band   the full reason
+
+
+  1 snoozed
+";
+        assert_eq!(print(&entries, false, None), expected);
+        let all = print(&entries, true, None);
+        assert!(all.ends_with("reason\n    5.       Sort photos     the full reason\n"), "{all}");
+        assert_eq!(print(&entries[3..], false, None), "  Project  garden\n\n  1 snoozed\n");
+
+        entries[0].item.title = "Oil the gate and every hinge on the long fence".into();
+        for columns in [40, 50, 80] {
+            for line in print(&entries, true, Some(columns)).lines() {
+                assert!(width(line) <= columns, "{columns}: {line}");
+            }
+        }
     }
 
     #[test]
