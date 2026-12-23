@@ -80,6 +80,46 @@ pub enum Progress {
     InQa,
 }
 
+/// The name of a project, in lowercase. A project exists while an item has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Project(String);
+
+impl Project {
+    const MAX_LENGTH: usize = 20;
+}
+
+impl fmt::Display for Project {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for Project {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let name = text.trim().to_lowercase();
+        let is_valid = name.chars().count() <= Self::MAX_LENGTH
+            && name.starts_with(char::is_alphabetic)
+            && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+        if is_valid {
+            Ok(Self(name))
+        } else {
+            Err(format!(
+                "a project is one word of up to {} letters, digits, - or _, \
+                 and starts with a letter",
+                Self::MAX_LENGTH
+            ))
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Project {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// What Donna knows about an item beyond its source.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Attention {
@@ -91,6 +131,7 @@ pub struct Attention {
     pub urgency: Option<Urgency>,
     /// A person or event.
     pub waiting_on: Option<String>,
+    pub project: Option<Project>,
     pub last_touched: Timestamp,
 }
 
@@ -103,6 +144,7 @@ impl Attention {
             attention_at: None,
             urgency: None,
             waiting_on: None,
+            project: None,
             last_touched,
         }
     }
@@ -124,6 +166,19 @@ pub struct Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_is_one_lowercase_word() {
+        for (text, name) in
+            [("Relay", "relay"), (" fps-2_b ", "fps-2_b"), ("Été", "été"), ("ENG-245", "eng-245")]
+        {
+            assert_eq!(text.parse::<Project>().unwrap().to_string(), name);
+        }
+        assert!("a".repeat(20).parse::<Project>().is_ok());
+        for text in ["", "two words", "2nd", "-a", "a:b", "a\u{1b}", &"a".repeat(21)] {
+            assert!(text.parse::<Project>().is_err(), "{text:?}");
+        }
+    }
 
     #[test]
     fn parses_refs() {

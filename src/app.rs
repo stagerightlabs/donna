@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::backup::Backup;
 use crate::dates::When;
-use crate::item::{Attention, Item, ItemRef, Progress, Urgency};
+use crate::item::{Attention, Item, ItemRef, Progress, Project, Urgency};
 use crate::paths::Paths;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
@@ -61,6 +61,22 @@ pub enum Due {
     Clear,
 }
 
+/// A new project, or none.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Filing {
+    In(Project),
+    Out,
+}
+
+impl Filing {
+    fn apply(self, attention: &mut Attention) {
+        attention.project = match self {
+            Self::In(project) => Some(project),
+            Self::Out => None,
+        };
+    }
+}
+
 pub struct App {
     store: Store,
 }
@@ -76,6 +92,7 @@ impl App {
         link: Option<&str>,
         due: Option<When>,
         choice: Option<Choice>,
+        project: Option<Project>,
     ) -> Result<Entry> {
         let title = one_line(title);
         if title.is_empty() {
@@ -85,6 +102,7 @@ impl App {
         let now = ZonedDateTime::now();
         let created_at = to_second(&now)?;
         let mut attention = Attention::new(created_at);
+        attention.project = project;
         attention.due = due.map(|when| when.on(now.date())).transpose()?;
         if let Some(choice) = choice {
             choice.apply(&mut attention, now.date());
@@ -94,9 +112,14 @@ impl App {
     }
 
     /// Every open item, snoozed ones too, by group, then deadline, then age.
-    pub fn list(&self) -> Result<Vec<Entry>> {
+    /// With a project, only its items. Fails when no item ever had that project.
+    pub fn list(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
+        if let Some(project) = project {
+            self.check_exists(project)?;
+        }
         let now = ZonedDateTime::now();
-        let items = self.store.open_tasks()?;
+        let mut items = self.store.open_tasks()?;
+        items.retain(|item| project.is_none() || item.attention.project.as_ref() == project);
         let mut entries: Vec<_> = items.into_iter().map(|item| Entry::new(item, &now)).collect();
         // The sort is stable, and the store returns the oldest first.
         entries.sort_by_key(|entry| {
@@ -106,16 +129,28 @@ impl App {
         Ok(entries)
     }
 
+    /// A name that nothing has is probably a typo, and an empty list would hide it.
+    fn check_exists(&self, project: &Project) -> Result<()> {
+        if self.store.projects(true)?.contains(project) {
+            return Ok(());
+        }
+        let open: Vec<_> = self.store.projects(false)?.iter().map(Project::to_string).collect();
+        if open.is_empty() {
+            bail!("there is no project {project}, and no open task has a project");
+        }
+        bail!("there is no project {project}. The open ones are {}.", open.join(", "));
+    }
+
     /// The items that need attention today.
-    pub fn today(&self) -> Result<Vec<Entry>> {
-        let mut entries = self.list()?;
+    pub fn today(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
+        let mut entries = self.list(project)?;
         entries.retain(|entry| entry.group() == Some(Group::Today));
         Ok(entries)
     }
 
     /// The items that `triage` asks about.
-    pub fn untriaged(&self) -> Result<Vec<Entry>> {
-        let mut entries = self.list()?;
+    pub fn untriaged(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
+        let mut entries = self.list(project)?;
         entries.retain(needs_triage);
         Ok(entries)
     }
@@ -131,8 +166,15 @@ impl App {
         item_ref: &ItemRef,
         choice: Option<Choice>,
         due: Option<Due>,
+        filing: Option<Filing>,
     ) -> Result<Entry> {
+        if let (None, None, Some(filing)) = (choice, due, &filing) {
+            return self.file(item_ref, filing.clone());
+        }
         self.change(item_ref, |item, now| {
+            if let Some(filing) = filing {
+                filing.apply(&mut item.attention);
+            }
             match due {
                 Some(Due::On(when)) => item.attention.due = Some(when.on(now.date())?),
                 Some(Due::Clear) => item.attention.due = None,
@@ -143,6 +185,15 @@ impl App {
                 item.attention.attention_at = None;
                 item.attention.waiting_on = None;
             }
+            Ok(())
+        })
+    }
+
+    /// Changes only the project. That is not a decision about when to do the item,
+    /// so a stale item stays stale, and a snooze that is over stays in TODAY.
+    pub fn file(&mut self, item_ref: &ItemRef, filing: Filing) -> Result<Entry> {
+        self.edit(item_ref, |item, _| {
+            filing.apply(&mut item.attention);
             Ok(())
         })
     }
@@ -183,9 +234,23 @@ impl App {
         })
     }
 
-    /// Edits an open item. Any edit also answers a snooze that is over,
+    /// Edits an open item, and marks it as touched. This also answers a snooze that is over,
     /// or the item would stay in TODAY whatever the edit was.
     fn change(
+        &mut self,
+        item_ref: &ItemRef,
+        change: impl FnOnce(&mut Item, &ZonedDateTime) -> Result<()>,
+    ) -> Result<Entry> {
+        self.edit(item_ref, |item, now| {
+            item.attention.attention_at =
+                item.attention.attention_at.filter(|back| *back > now.date());
+            item.attention.last_touched = to_second(now)?;
+            change(item, now)
+        })
+    }
+
+    /// Edits an open item, and nothing else about it.
+    fn edit(
         &mut self,
         item_ref: &ItemRef,
         edit: impl FnOnce(&mut Item, &ZonedDateTime) -> Result<()>,
@@ -195,9 +260,6 @@ impl App {
             if item.done_at.is_some() {
                 bail!("{item_ref} is already done");
             }
-            item.attention.attention_at =
-                item.attention.attention_at.filter(|back| *back > now.date());
-            item.attention.last_touched = to_second(&now)?;
             edit(item, &now)
         })?;
         Ok(Entry::new(item.with_context(|| missing(item_ref))?, &now))

@@ -5,20 +5,22 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::app::{App, Choice, Entry};
+use crate::app::{App, Choice, Entry, Filing};
 use crate::dates::{DEFAULT_SNOOZE, When};
+use crate::item::{ItemRef, Project};
 use crate::print;
 use crate::style::Style;
 use crate::terminal::Key;
 use crate::triage::Group;
 
 /// The text before a key, the key, and the text after it.
-const KEYS: [(&str, &str, &str); 8] = [
+const KEYS: [(&str, &str, &str); 9] = [
     ("", "t", "oday"),
     ("", "s", "oon"),
     ("", "l", "ater"),
     ("snoo", "z", "e"),
     ("", "w", "ait"),
+    ("", "p", "roject"),
     ("", "d", "one"),
     ("", "space", " skip"),
     ("", "q", "uit"),
@@ -35,22 +37,22 @@ pub fn walk(
     app: &mut App,
     input: &mut impl Input,
     out: &mut impl Write,
+    project: Option<&Project>,
     style: Style,
 ) -> Result<()> {
-    let queue = app.untriaged()?;
+    let queue = app.untriaged(project)?;
     if queue.is_empty() {
-        writeln!(out, "  Nothing to triage.")?;
+        writeln!(out, "  Nothing to triage{}.", print::scope(project))?;
         return Ok(());
     }
     for (i, queued) in queue.iter().enumerate() {
         // Another process can change the item while an earlier one is on screen.
-        let mut entry = app.show(&queued.item.item_ref)?;
+        let entry = app.show(&queued.item.item_ref)?;
         if !needs_triage(&entry) {
             continue;
         }
-        entry.item.link = entry.item.link.map(from_home);
         writeln!(out, "  {}\n", style.dim(&format!("{} of {}", i + 1, queue.len())))?;
-        print::details(out, &entry, style)?;
+        show(out, entry.clone(), style)?;
         if !ask(app, &entry, input, out, style)? {
             writeln!(out, "\n  Stopped. Every answer so far is saved.")?;
             return Ok(());
@@ -65,6 +67,12 @@ pub fn needs_triage(entry: &Entry) -> bool {
     matches!(entry.group(), Some(Group::New | Group::Stale))
 }
 
+fn show(out: &mut impl Write, mut entry: Entry, style: Style) -> Result<()> {
+    entry.item.link = entry.item.link.map(from_home);
+    print::details(out, &entry, style)?;
+    Ok(())
+}
+
 fn from_home(link: String) -> String {
     let home = dirs::home_dir();
     match home.as_ref().and_then(|home| Path::new(&link).strip_prefix(home).ok()) {
@@ -74,7 +82,7 @@ fn from_home(link: String) -> String {
 }
 
 fn keys(style: Style) -> String {
-    KEYS.map(|(before, key, after)| format!("{before}[{}]{after}", style.bold(key))).join("  ")
+    KEYS.map(|(before, key, after)| format!("{before}[{}]{after}", style.bold(key))).join(" ")
 }
 
 /// Asks until an answer is saved or the item is skipped. Returns false when the user quits.
@@ -90,9 +98,9 @@ fn ask(
         writeln!(out, "\n  {}\n", keys(style))?;
         out.flush()?;
         let (result, saved) = match input.key()? {
-            Key::Char('t') => ("Set", app.set(item_ref, Some(Choice::Today), None)),
-            Key::Char('s') => ("Set", app.set(item_ref, Some(Choice::Soon), None)),
-            Key::Char('l') => ("Set", app.set(item_ref, Some(Choice::Later), None)),
+            Key::Char('t') => ("Set", app.set(item_ref, Some(Choice::Today), None, None)),
+            Key::Char('s') => ("Set", app.set(item_ref, Some(Choice::Soon), None, None)),
+            Key::Char('l') => ("Set", app.set(item_ref, Some(Choice::Later), None, None)),
             Key::Char('z') => {
                 let prompt =
                     format!("  Until (tomorrow, friday, 3d, YYYY-MM-DD) [{DEFAULT_SNOOZE}]: ");
@@ -104,6 +112,16 @@ fn ask(
             Key::Char('w') => {
                 let Some(who) = input.line(out, "  Waiting on: ")? else { continue };
                 ("Waiting", app.wait(item_ref, &who))
+            }
+            // This does not answer when to do the item, so it asks again.
+            Key::Char('p') => {
+                let Some(text) = input.line(out, "  Project (empty for none): ")? else { continue };
+                writeln!(out)?;
+                match file(app, item_ref, &text) {
+                    Ok(entry) => show(out, entry, style)?,
+                    Err(e) => writeln!(out, "  {e:#}")?,
+                }
+                continue;
             }
             Key::Char('d') => ("Done", app.done(item_ref).map(|(entry, _)| entry)),
             Key::Char(' ') => {
@@ -125,11 +143,18 @@ fn ask(
     }
 }
 
+fn file(app: &mut App, item_ref: &ItemRef, name: &str) -> Result<Entry> {
+    let filing = match name.trim() {
+        "" => Filing::Out,
+        name => Filing::In(name.parse().map_err(anyhow::Error::msg)?),
+    };
+    app.file(item_ref, filing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures;
-    use crate::item::ItemRef;
     use crate::paths::Paths;
     use std::collections::VecDeque;
 
@@ -153,7 +178,7 @@ mod tests {
         let mut script =
             Script { keys: keys.chars().collect(), lines: lines.iter().copied().collect() };
         let mut out = Vec::new();
-        walk(app, &mut script, &mut out, Style::new(false, None)).unwrap();
+        walk(app, &mut script, &mut out, None, Style::new(false, None)).unwrap();
         assert!(script.keys.is_empty() && script.lines.is_empty(), "the script did not finish");
         String::from_utf8(out).unwrap()
     }
@@ -172,7 +197,7 @@ mod tests {
     fn each_key_saves_its_answer() {
         let (_home, mut app) = empty_app();
         for title in ["a", "b", "c", "d", "e", "f", "g"] {
-            app.add(title, None, None, None).unwrap();
+            app.add(title, None, None, None, None).unwrap();
         }
         // `x` does nothing.
         run(&mut app, "txslzwd ", &[Some("3d"), Some("Sam")]);
@@ -203,7 +228,7 @@ mod tests {
     #[test]
     fn a_bad_or_cancelled_answer_asks_again() {
         let (_home, mut app) = empty_app();
-        app.add("a", None, None, None).unwrap();
+        app.add("a", None, None, None, None).unwrap();
         let lines = [Some("someday"), Some("today"), None, Some(" "), Some("Sam")];
         let text = run(&mut app, "zzzww", &lines);
         for message in ["expected today", "after today", "name a person"] {
@@ -215,16 +240,33 @@ mod tests {
     #[test]
     fn an_empty_day_uses_the_default_snooze() {
         let (_home, mut app) = empty_app();
-        app.add("a", None, None, None).unwrap();
+        app.add("a", None, None, None, None).unwrap();
         run(&mut app, "z", &[Some("")]);
         assert_eq!(reason(&app, 1), "snoozed for 3 days");
     }
 
     #[test]
+    fn a_project_does_not_answer_the_question() {
+        let (_home, mut app) = empty_app();
+        app.add("a", None, None, None, None).unwrap();
+        let project = |app: &App| app.show(&ItemRef::Task(1)).unwrap().item.attention.project;
+
+        let text = run(&mut app, "ppq", &[Some("two words"), Some("Garden")]);
+        assert!(text.contains("one word") && text.contains("Project  garden"), "{text}");
+        assert_eq!(project(&app), Some("garden".parse().unwrap()));
+        assert_eq!(reason(&app, 1), "not triaged yet");
+
+        run(&mut app, "pq", &[None]);
+        assert!(project(&app).is_some());
+        run(&mut app, "ps", &[Some("")]);
+        assert_eq!((project(&app), reason(&app, 1)), (None, "marked soon".into()));
+    }
+
+    #[test]
     fn quitting_keeps_the_answers_so_far() {
         let (_home, mut app) = empty_app();
-        app.add("a", None, None, None).unwrap();
-        app.add("b", None, None, None).unwrap();
+        app.add("a", None, None, None, None).unwrap();
+        app.add("b", None, None, None, None).unwrap();
         run(&mut app, "sq", &[]);
         assert_eq!(
             (reason(&app, 1), reason(&app, 2)),
@@ -237,12 +279,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         fixtures::write(home.path(), 1, 0, &jiff::ZonedDateTime::now()).unwrap();
         let mut app = App::open(&Paths::in_home(home.path().into()).unwrap()).unwrap();
-        app.add("newest", None, None, None).unwrap();
+        app.add("newest", None, None, None, None).unwrap();
 
-        let titles: Vec<_> = app.untriaged().unwrap().into_iter().map(|e| e.item.title).collect();
+        let titles: Vec<_> =
+            app.untriaged(None).unwrap().into_iter().map(|e| e.item.title).collect();
         let expected = ["Plan the picnic", "Paint the shed", "Learn to juggle", "newest"];
         assert_eq!(titles, expected);
         run(&mut app, "ssss", &[]);
-        assert!(app.untriaged().unwrap().is_empty());
+        assert!(app.untriaged(None).unwrap().is_empty());
     }
 }

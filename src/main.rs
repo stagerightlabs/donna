@@ -5,10 +5,10 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
-use donna::app::{App, Choice, Due, Entry};
+use donna::app::{App, Choice, Due, Entry, Filing};
 use donna::config::Config;
 use donna::dates::{DEFAULT_SNOOZE, When};
-use donna::item::ItemRef;
+use donna::item::{ItemRef, Project};
 use donna::paths::Paths;
 use donna::print;
 use donna::style::Style;
@@ -26,8 +26,18 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    #[command(flatten)]
+    scope: Scope,
+
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+#[derive(Args)]
+struct Scope {
+    /// Show only one project
+    #[arg(short, long, value_name = "NAME")]
+    project: Option<Project>,
 }
 
 /// When to do an item. Only one can be used at a time.
@@ -69,27 +79,38 @@ enum Command {
         due: Option<When>,
         #[command(flatten)]
         flags: ChoiceFlags,
+        /// The project it belongs to, which is one word
+        #[arg(short, long, value_name = "NAME")]
+        project: Option<Project>,
     },
     /// Show what needs attention today (the default)
-    Today,
+    Today {
+        #[command(flatten)]
+        scope: Scope,
+    },
     /// List open items in groups, with only a count of later and snoozed items
     List {
         /// Print the later and snoozed items too
         #[arg(long)]
         all: bool,
+        #[command(flatten)]
+        scope: Scope,
     },
     /// Answer for each new or stale item with one key
-    Triage,
+    Triage {
+        #[command(flatten)]
+        scope: Scope,
+    },
     /// Show one item
     Show {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
-    /// Choose when to do an item, or change its deadline
+    /// Choose when to do an item, or change its deadline or project
     ///
     /// --today, --soon and --later also end a snooze or a wait.
     #[command(group = ArgGroup::new("change")
-        .args(["today", "soon", "later", "due", "no_due"])
+        .args(["today", "soon", "later", "due", "no_due", "project", "no_project"])
         .required(true)
         .multiple(true))]
     Set {
@@ -103,6 +124,12 @@ enum Command {
         /// Remove the deadline
         #[arg(long, conflicts_with = "due")]
         no_due: bool,
+        /// Move it to a project, which is one word
+        #[arg(short, long, value_name = "NAME")]
+        project: Option<Project>,
+        /// Take it out of its project
+        #[arg(long, conflicts_with = "project")]
+        no_project: bool,
     },
     /// Hide an item until a day, unless its deadline comes first
     Snooze {
@@ -155,10 +182,33 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
+/// The project to show, from before or after the command name.
+fn scope(cli: &mut Cli) -> Option<Project> {
+    let before = cli.scope.project.take();
+    let after = match &mut cli.command {
+        None => None,
+        Some(
+            Command::Today { scope } | Command::List { scope, .. } | Command::Triage { scope },
+        ) => scope.project.take(),
+        Some(_) if before.is_some() => {
+            let message = "before a command, --project works only with today, list and triage";
+            Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
+        }
+        Some(_) => None,
+    };
+    if before.is_some() && after.is_some() {
+        let message = "--project can be used only once";
+        Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
+    }
+    before.or(after)
+}
+
+fn run(mut cli: Cli) -> Result<()> {
+    let project = scope(&mut cli);
+    let project = project.as_ref();
     let mut out = io::stdout().lock();
     let interactive = io::stdin().is_terminal() && out.is_terminal();
-    if let Some(Command::Triage) = cli.command {
+    if let Some(Command::Triage { .. }) = cli.command {
         if cli.json {
             let message = "triage asks questions, so it cannot be used with --json";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit();
@@ -173,41 +223,42 @@ fn run(cli: Cli) -> Result<()> {
     let paths = Paths::from_env()?;
     let mut app = App::open(&paths)?;
 
-    match cli.command.unwrap_or(Command::Today) {
-        Command::Add { title, link, due, flags } => {
-            let entry = app.add(&title, link.as_deref(), due, flags.choice())?;
+    let default = Command::Today { scope: Scope { project: None } };
+    match cli.command.unwrap_or(default) {
+        Command::Add { title, link, due, flags, project } => {
+            let entry = app.add(&title, link.as_deref(), due, flags.choice(), project)?;
             write_result(&mut out, text, "Added", &entry)?;
         }
-        Command::Today => {
+        Command::Today { .. } => {
             if cli.json {
-                writeln!(out, "{}", json!({ "items": app.today()? }))?;
+                writeln!(out, "{}", json!({ "items": app.today(project)? }))?;
                 return Ok(());
             }
             // The other groups are counted below the ones that need attention.
-            let entries = app.list()?;
+            let entries = app.list(project)?;
             let is_today = |group| group == Group::Today;
             if !entries.iter().any(|entry| entry.group().is_some_and(is_today)) {
-                writeln!(out, "  Nothing is planned for today.")?;
+                writeln!(out, "  Nothing is planned for today{}.", print::scope(project))?;
                 if !entries.is_empty() {
                     writeln!(out)?;
                 }
             }
-            print::groups(&mut out, &entries, is_today, style)?;
+            print::groups(&mut out, &entries, is_today, project, style)?;
         }
-        Command::List { all } => {
-            let mut entries = app.list()?;
+        Command::List { all, .. } => {
+            let mut entries = app.list(project)?;
             if cli.json {
                 // JSON has no counts, so it leaves out only what is hidden on purpose.
                 entries.retain(|entry| all || entry.group() != Some(Group::Snoozed));
                 writeln!(out, "{}", json!({ "items": entries }))?;
             } else if entries.is_empty() {
-                writeln!(out, "  Nothing is open.")?;
+                writeln!(out, "  Nothing is open{}.", print::scope(project))?;
             } else {
                 let shown = |group| all || !matches!(group, Group::Later | Group::Snoozed);
-                print::groups(&mut out, &entries, shown, style)?;
+                print::groups(&mut out, &entries, shown, project, style)?;
             }
         }
-        Command::Triage => walk(&mut app, &mut Terminal, &mut out, style)?,
+        Command::Triage { .. } => walk(&mut app, &mut Terminal, &mut out, project, style)?,
         Command::Show { item_ref } => {
             let entry = app.show(&item_ref)?;
             if cli.json {
@@ -216,9 +267,10 @@ fn run(cli: Cli) -> Result<()> {
                 print::details(&mut out, &entry, style)?;
             }
         }
-        Command::Set { item_ref, flags, due, no_due } => {
+        Command::Set { item_ref, flags, due, no_due, project, no_project } => {
             let due = if no_due { Some(Due::Clear) } else { due.map(Due::On) };
-            let entry = app.set(&item_ref, flags.choice(), due)?;
+            let filing = if no_project { Some(Filing::Out) } else { project.map(Filing::In) };
+            let entry = app.set(&item_ref, flags.choice(), due, filing)?;
             write_result(&mut out, text, "Set", &entry)?;
         }
         Command::Snooze { item_ref, when } => {

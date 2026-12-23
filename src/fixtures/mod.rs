@@ -31,6 +31,7 @@ struct Spec {
     started: bool,
     untouched: i32,
     done: bool,
+    project: Option<&'static str>,
 }
 
 /// How long ago the first item was added. No item is untouched for longer.
@@ -57,6 +58,7 @@ fn build(id: usize, title: String, spec: Spec, now: &ZonedDateTime) -> Item {
             attention_at: spec.back.map(day),
             urgency: spec.urgency,
             waiting_on: spec.waiting_on.map(Into::into),
+            project: spec.project.map(|name| name.parse().expect("the name is valid")),
             last_touched: to_second(touched),
         },
     }
@@ -67,6 +69,7 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
     use Group::*;
     let d = Spec::default;
     let soon = Some(Urgency::Soon);
+    let (home, garden) = (Some("home"), Some("garden"));
     let specs = [
         (
             "overdue",
@@ -83,7 +86,7 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "due-today",
             "Post the birthday card",
-            Spec { due: Some(0), ..d() },
+            Spec { due: Some(0), project: home, ..d() },
             Some((Today, "due today")),
         ),
         (
@@ -125,7 +128,7 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "started-and-stale",
             "Paint the shed",
-            Spec { started: true, untouched: 7, ..d() },
+            Spec { started: true, untouched: 7, project: garden, ..d() },
             Some((Stale, "untouched for 7 days")),
         ),
         (
@@ -137,13 +140,13 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "due-this-week",
             "Order the seeds",
-            Spec { due: Some(7), urgency: Some(Urgency::Later), ..d() },
+            Spec { due: Some(7), urgency: Some(Urgency::Later), project: garden, ..d() },
             Some((Soon, "due in 7 days")),
         ),
         (
             "marked-soon",
             "Clean the gutters",
-            Spec { urgency: soon, untouched: 6, ..d() },
+            Spec { urgency: soon, untouched: 6, project: home, ..d() },
             Some((Soon, "marked soon")),
         ),
         (
@@ -167,20 +170,20 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "due-next-week",
             "Return the ladder",
-            Spec { due: Some(8), ..d() },
+            Spec { due: Some(8), project: garden, ..d() },
             Some((Later, "due in 8 days")),
         ),
         ("done", "Water the plants", Spec { done: true, due: Some(-1), ..d() }, None),
         (
             "planned-yesterday",
             "Iron the tablecloth",
-            Spec { planned: Some(-1), untouched: 1, ..d() },
+            Spec { planned: Some(-1), untouched: 1, project: home, ..d() },
             Some((Today, "planned for yesterday")),
         ),
         (
             "planned-days-ago",
             "Oil the garden gate",
-            Spec { planned: Some(-9), started: true, untouched: 9, ..d() },
+            Spec { planned: Some(-9), started: true, untouched: 9, project: garden, ..d() },
             Some((Today, "planned 9 days ago")),
         ),
         (

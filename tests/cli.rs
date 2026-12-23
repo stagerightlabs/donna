@@ -94,6 +94,11 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["set", "1", "--today", "--soon"],
         &["add", "Two", "--soon", "--later"],
         &["next"],
+        &["add", "Two", "-p", "two words"],
+        &["set", "1", "-p", "home", "--no-project"],
+        &["-p", "home", "add", "Two"],
+        &["-p", "home", "done", "1"],
+        &["-p", "home", "list", "-p", "home"],
         &["set", "1", "--due", "3d", "--no-due"],
         &["snooze"],
     ] {
@@ -261,7 +266,7 @@ fn triage_refuses_to_run_without_a_terminal() {
 fn an_export_moves_everything_to_another_home() {
     let (old, new) = (Donna::new(), Donna::new());
     old.json(&["add", "Oil the gate", "--today", "--link", "ENG-245"]);
-    old.json(&["add", "Paint the shed"]);
+    old.json(&["add", "Paint the shed", "-p", "garden"]);
     old.json(&["snooze", "2", "3d"]);
     old.json(&["add", "Water the plants"]);
     old.json(&["done", "3"]);
@@ -287,8 +292,8 @@ fn an_export_moves_everything_to_another_home() {
 #[test]
 fn a_bad_import_changes_nothing() {
     let donna = Donna::new();
-    let good = include_str!("data/export-v1.json");
-    let newer = good.replace("\"format\": 1", "\"format\": 99");
+    let good = include_str!("data/export-v2.json");
+    let newer = good.replace("\"format\": 2", "\"format\": 99");
     for (text, expected) in
         [(&good[..good.len() / 2], "not a complete Donna export"), (&newer, "from a newer Donna")]
     {
@@ -300,12 +305,12 @@ fn a_bad_import_changes_nothing() {
     assert_eq!(donna.text(&["list", "--all"], 0).0, "  Nothing is open.\n");
 }
 
-/// When this fails because the fields changed, raise the format and convert the old one.
-/// Keep the file: Donna must always be able to import it.
+/// When this fails because the fields changed, raise the format, unless this release already did.
+/// Then add a file for the new format, and keep the old one: Donna must always import it.
 #[test]
-fn the_first_export_format_still_works() {
+fn an_export_has_the_documented_fields() {
     let donna = Donna::new();
-    let original = include_str!("data/export-v1.json");
+    let original = include_str!("data/export-v2.json");
     donna.command(&["import", "-"]).write_stdin(original).assert().success();
     let mut exported = donna.json(&["export"]);
     let mut original: Value = serde_json::from_str(original).unwrap();
@@ -315,4 +320,59 @@ fn the_first_export_format_still_works() {
         original[field] = Value::Null;
     }
     assert_eq!(exported, original);
+}
+
+#[test]
+fn a_backup_from_the_first_format_still_works() {
+    let donna = Donna::new();
+    let original = include_str!("data/export-v1.json");
+    donna.command(&["import", "-"]).write_stdin(original).assert().success();
+    let exported = donna.json(&["export"]);
+    let original: Value = serde_json::from_str(original).unwrap();
+    assert_eq!(exported["tasks"], original["tasks"]);
+    assert_eq!(exported["attention"][0]["project"], Value::Null);
+}
+
+#[test]
+fn a_project_limits_a_list() {
+    let donna = Donna::new();
+    donna.json(&["add", "Oil the gate", "--today", "-p", "Garden"]);
+    donna.json(&["add", "Paint the shed", "--project", "garden", "--soon"]);
+    let plain = donna.json(&["add", "Reminder: call Sam", "--today"]);
+    assert_eq!((&plain["title"], &plain["project"]), (&"Reminder: call Sam".into(), &Value::Null));
+    donna.json(&["add", "Iron the cloth", "-p", "home"]);
+
+    let expected = "  Project  garden\n\n  TODAY  1\n\n    1   Oil the gate\n\n\n  1 soon\n";
+    for args in [&["-p", "garden"][..], &["today", "-p", "GARDEN"], &["-p", "garden", "today"]] {
+        assert_eq!(donna.text(args, 0).0, expected, "{args:?}");
+    }
+    assert!(donna.text(&[], 0).0.contains("    1   garden: Oil the gate\n"));
+    let list = donna.json(&["list", "-p", "garden"]);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    assert_eq!(donna.json(&["-p", "garden", "list"]), list);
+
+    let empty = donna.text(&["-p", "home"], 0).0;
+    assert_eq!(empty, "  Nothing is planned for today in home.\n\n  1 new\n");
+    donna.json(&["done", "4"]);
+    assert_eq!(donna.text(&["list", "-p", "home"], 0).0, "  Nothing is open in home.\n");
+    for args in [&["-p", "gadren"][..], &["list", "-p", "gadren", "--json"]] {
+        let error = donna.text(args, 1).1;
+        assert!(error.contains("no project gadren. The open ones are garden."), "{error}");
+    }
+}
+
+#[test]
+fn filing_an_item_is_not_a_decision() {
+    let donna = Donna::new();
+    donna.json(&["add", "Oil the gate", "--soon"]);
+    set_attention(&donna, "last_touched = '2026-01-01T12:00:00Z'");
+    let filed = donna.json(&["set", "1", "-p", "garden"]);
+    assert_eq!((&filed["group"], &filed["project"]), (&"stale".into(), &"garden".into()));
+    set_attention(&donna, "attention_at = '2026-01-01'");
+    check(&donna, &["set", "1", "--no-project"], "today", "back from a snooze");
+    assert_eq!(donna.json(&["show", "1"])["project"], Value::Null);
+
+    // With a decision beside it, the item is touched as usual.
+    check(&donna, &["set", "1", "-p", "home", "--soon"], "soon", "marked soon");
+    assert_eq!(donna.json(&["show", "1"])["project"], "home");
 }

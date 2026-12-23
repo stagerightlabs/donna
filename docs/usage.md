@@ -46,6 +46,20 @@ A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a dat
 
 Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type either form.
 
+## Projects
+
+```bash
+donna add "Refresh the UI" -p relay    # add a task to a project
+donna set 3 -p relay                   # move a task
+donna set 3 --no-project               # take it out again
+donna -p relay                         # what needs attention today, in one project
+donna list -p relay                    # also for today and triage
+```
+
+A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
+
+Moving a task to a project does not count as working on it. A stale task stays in STALE.
+
 ## Triage
 
 `donna triage` shows each stale item, then each new one, and waits for one key:
@@ -57,6 +71,7 @@ Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type 
 | `l` | It can wait, and you only want it counted |
 | `z` | You don't want to see it until a certain day. Enter alone means 3 days. |
 | `w` | Somebody else has to act first |
+| `p` | You want to change its project. The same item then waits for an answer. |
 | `d` | It is finished |
 | Space | You can't decide yet |
 | `q` | You want to stop. Escape works too. |
