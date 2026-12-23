@@ -8,7 +8,7 @@ use jiff::{Timestamp, ToSpan, Unit, ZonedDateTime};
 use serde::Serialize;
 
 use crate::backup::Backup;
-use crate::blockers::Blockers;
+use crate::blockers::{Blockers, saved_ref};
 use crate::dates::When;
 use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
 use crate::paths::Paths;
@@ -16,7 +16,7 @@ use crate::plan::is_leftover;
 use crate::print::is_row_id;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
-use crate::walk::needs_triage;
+use crate::walk::{from_home, needs_triage};
 
 /// An item with its group and reason. A finished item has neither.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -98,6 +98,15 @@ pub struct History {
     /// How many were finished before the first day that was asked for.
     pub older: usize,
     pub today: Date,
+}
+
+/// The items that `find` matched.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    /// In the order of `App::list`.
+    pub open: Vec<Entry>,
+    /// The newest first.
+    pub done: Vec<Entry>,
 }
 
 /// How much open work each project has.
@@ -345,6 +354,19 @@ impl App {
             }
         }
         Ok(history)
+    }
+
+    /// The items that have every word of `text` in their title, project, link or wait.
+    pub fn find(&self, text: &str, project: Option<&Project>) -> Result<Found> {
+        let text = text.to_lowercase();
+        let words: Vec<_> = text.split_whitespace().collect();
+        if words.is_empty() {
+            bail!("type a word to look for");
+        }
+        let mut open = self.list(project)?;
+        open.retain(|entry| has_words(&entry.item, &words));
+        let done = self.history(project, None)?.entries.into_iter().map(|(_, entry)| entry);
+        Ok(Found { open, done: done.filter(|entry| has_words(&entry.item, &words)).collect() })
     }
 
     /// The items that `plan` asks about, in the shared order.
@@ -611,6 +633,22 @@ pub(crate) fn already_done(item_ref: &ItemRef) -> String {
 
 fn missing(item_ref: &ItemRef) -> String {
     format!("{item_ref} does not exist")
+}
+
+/// Whether an item has every word, which must be in lowercase. Part of a word is enough.
+fn has_words(item: &Item, words: &[&str]) -> bool {
+    let attention = &item.attention;
+    // A wait on a task is saved as `task:3`, and nobody looks for that.
+    let waiting_on = attention.waiting_on.clone().filter(|who| saved_ref(who).is_none());
+    let fields = [
+        Some(item.title.clone()),
+        attention.project.as_ref().map(ToString::to_string),
+        // The home folder is in most paths, so it would match nearly everything.
+        item.link.clone().map(from_home),
+        waiting_on,
+    ];
+    let fields: Vec<_> = fields.into_iter().flatten().map(|text| text.to_lowercase()).collect();
+    words.iter().all(|word| fields.iter().any(|field| field.contains(word)))
 }
 
 fn to_second(now: &ZonedDateTime) -> Result<Timestamp> {

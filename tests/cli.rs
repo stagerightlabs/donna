@@ -79,6 +79,7 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["-p", "home", "today", "1"],
         &["soon"],
         &["later"],
+        &["find"],
         &["set", "1", "--today"],
         &["day"],
         &["open", "1"],
@@ -334,6 +335,50 @@ fn an_import_does_not_reuse_the_number_of_a_deleted_task() {
     new.json(&["import", "backup.json"]);
     assert_eq!(new.json(&["show", "1"])["reason"], "task:2 was deleted");
     assert_eq!(new.json(&["add", "Something else"])["ref"], "task:3");
+}
+
+#[test]
+fn find_prints_one_short_list() {
+    let donna = Donna::new();
+    std::fs::write(donna.home.path().join("latch.md"), "").unwrap();
+    donna.json(&["add", "Paint the Gate", "--due", "30d", "-p", "garden", "--link", "ENG-245"]);
+    donna.json(&["add", "Oil the gate hinges", "--today"]);
+    donna.json(&["add", "Call the printer", "--link", "latch.md"]);
+    donna.json(&["add", "Sell the old gate", "-p", "garden"]);
+    donna.json(&["snooze", "2"]);
+    donna.json(&["wait", "3", "Sam"]);
+    donna.json(&["done", "4"]);
+
+    let text = donna.text(&["find", "gate"], 0).0;
+    let expected = "  1.  garden: Paint the Gate  ENG-245   LATER    due in 30 days\n  \
+                    2.  Oil the gate hinges               SNOOZED  for 3 days\n\n  1 done\n";
+    assert_eq!(text, expected);
+    let all = donna.text(&["find", "gate", "--all"], 0).0;
+    assert!(
+        all.contains("\n  4.  garden: Sell the old gate") && all.contains("   DONE     20"),
+        "{all}"
+    );
+    assert!(!all.contains("1 done"), "{all}");
+
+    let refs = |args: &[&str]| -> Vec<String> {
+        let found = donna.json(args);
+        let items = found["items"].as_array().unwrap().iter();
+        items.map(|item| item["ref"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(refs(&["find", "hinge", "OIL"]), ["task:2"]);
+    assert_eq!(refs(&["find", "hinge oil"]), ["task:2"]);
+    assert_eq!(refs(&["find", "garden", "paint"]), ["task:1"]);
+    assert_eq!(refs(&["find", "eng-245"]), ["task:1"]);
+    assert_eq!(refs(&["find", "sam"]), ["task:3"]);
+    assert_eq!(refs(&["find", "latch"]), ["task:3"]);
+    assert_eq!(refs(&["find", "gate", "-p", "garden"]), ["task:1"]);
+    assert_eq!(refs(&["find", "gate", "-p", "garden", "--all"]), ["task:1", "task:4"]);
+    donna.json(&["wait", "3", "1"]);
+    assert!(refs(&["find", "task"]).is_empty());
+
+    assert_eq!(donna.text(&["find", "boat"], 0).0, "  Nothing matches.\n");
+    assert_eq!(donna.text(&["find", "sell"], 0).0, "  Nothing open matches.\n\n  1 done\n");
+    assert!(donna.text(&["find", " "], 1).1.contains("type a word"));
 }
 
 /// Moves the time that a task was finished back by whole days.

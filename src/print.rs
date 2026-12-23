@@ -1,12 +1,13 @@
 //! Prints items as text.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use crate::app::{Deleted, Entry, Finished, History, Projects, Reopened};
+use crate::app::{Deleted, Entry, Finished, Found, History, Projects, Reopened};
 use crate::item::{Item, Place, Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
@@ -137,8 +138,7 @@ pub fn groups(
     let mut first = true;
     let mut counts = Vec::new();
     for entries in entries.chunk_by(|a, b| a.group() == b.group()) {
-        let group = entries[0].group();
-        let name = group.map_or("DONE", Group::name);
+        let name = group_name(&entries[0]);
         if !is_shown(&entries[0]) {
             counts.push(format!("{} {}", entries.len(), name.to_lowercase()));
             continue;
@@ -235,6 +235,32 @@ pub fn project(
     Ok(())
 }
 
+/// Prints what `find` matched as one short list. The finished items are only counted, unless
+/// `all` is set.
+pub fn found(
+    out: &mut impl Write,
+    found: &Found,
+    project: Option<&Project>,
+    all: bool,
+    style: Style,
+) -> io::Result<()> {
+    let done = if all { &found.done[..] } else { &[] };
+    let rows: Vec<_> = found.open.iter().chain(done).collect();
+    let hidden = found.done.len() - done.len();
+    if rows.is_empty() {
+        let open = if hidden > 0 { "open " } else { "" };
+        writeln!(out, "  Nothing {open}matches{}.", scope(project))?;
+    }
+    let columns = Columns::new(&rows, About::Search, style.width);
+    for entry in rows {
+        columns.row(out, entry, style)?;
+    }
+    if hidden > 0 {
+        writeln!(out, "\n  {}", style.dim(&format!("{hidden} done")))?;
+    }
+    Ok(())
+}
+
 /// What the text around a row already says, so the row does not.
 #[derive(Clone, Copy, PartialEq)]
 enum About {
@@ -244,6 +270,8 @@ enum About {
     Group,
     /// One project with no groups. Each row has its full reason.
     Project,
+    /// Items from any project and group, with no places. Each row names its group.
+    Search,
 }
 
 /// The widths that every row of one list shares.
@@ -252,6 +280,8 @@ struct Columns {
     /// Zero when no row has a place, and then there is no such column.
     place: usize,
     title: usize,
+    /// Zero when the rows do not name their group.
+    group: usize,
     note: usize,
     /// The room for the title and note, or `None` when nothing should be cut.
     room: Option<usize>,
@@ -261,16 +291,20 @@ struct Columns {
 impl Columns {
     fn new(rows: &[&Entry], about: About, line: Option<usize>) -> Self {
         let item_ref = rows.iter().map(|entry| width(&number(entry))).max().unwrap_or(0);
-        let place = rows.iter().filter_map(|entry| Some(width(&place(entry)?))).max().unwrap_or(0);
-        let mut columns = Self { item_ref, place, title: 0, note: 0, room: None, about };
+        let places = rows.iter().filter(|_| about != About::Search);
+        let place = places.filter_map(|entry| Some(width(&place(entry)?))).max().unwrap_or(0);
+        let groups = rows.iter().filter(|_| about == About::Search);
+        let group = groups.map(|entry| group_name(entry).len()).max().unwrap_or(0);
+        let mut columns = Self { item_ref, place, title: 0, group, note: 0, room: None, about };
         // A title with no note beside it can use the whole line, so it does not count here.
         for entry in rows {
             if let Some(note) = columns.note_of(entry) {
                 columns.title = columns.title.max(columns.title_of(entry).width());
-                columns.note = columns.note.max(width(note));
+                columns.note = columns.note.max(width(&note));
             }
         }
         let start = INDENT + item_ref + SMALL_GAP + if place > 0 { place + SMALL_GAP } else { 0 };
+        let start = start + if group > 0 { group + SMALL_GAP } else { 0 };
         columns.room = line.map(|line| line.saturating_sub(start).max(MIN_TITLE_WIDTH));
         let (title, note) = (columns.title, columns.note);
         match columns.room.map(|room| room.saturating_sub(GAP)) {
@@ -286,12 +320,21 @@ impl Columns {
     }
 
     fn title_of(&self, entry: &Entry) -> Title {
-        Title::new(entry, self.about == About::Everything)
+        Title::new(entry, matches!(self.about, About::Everything | About::Search))
     }
 
-    fn note_of<'a>(&self, entry: &'a Entry) -> Option<&'a str> {
-        let verdict = entry.verdict.as_ref()?;
-        if self.about == About::Project { Some(&verdict.reason) } else { verdict.note.as_deref() }
+    fn note_of<'a>(&self, entry: &'a Entry) -> Option<Cow<'a, str>> {
+        let Some(verdict) = &entry.verdict else {
+            let done_at = entry.item.done_at.filter(|_| self.about == About::Search)?;
+            let day = done_at.to_zoned_datetime(TimeZone::system()).date();
+            return Some(day.to_string().into());
+        };
+        match self.about {
+            About::Project => Some(verdict.reason.as_str().into()),
+            // Every row has a group beside its title, so it always has a note too.
+            About::Search => Some(verdict.note.as_deref().unwrap_or_default().into()),
+            About::Everything | About::Group => verdict.note.as_deref().map(Into::into),
+        }
     }
 
     fn row(&self, out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<()> {
@@ -307,12 +350,26 @@ impl Columns {
             return writeln!(out, "{}", title.cut(self.room).styled(style));
         };
         let title = title.cut(self.room.map(|_| self.title));
-        let note = if self.room.is_some() { fit(note, self.note) } else { note.to_owned() };
+        let note = if self.room.is_some() { fit(&note, self.note) } else { note.into_owned() };
         let overdue = entry.verdict.as_ref().is_some_and(|verdict| verdict.overdue);
+        let has_note = !note.is_empty();
         let note = if overdue { style.red(&note) } else { style.dim(&note) };
         let padding = self.title.saturating_sub(title.width()) + GAP;
-        writeln!(out, "{}{:padding$}{note}", title.styled(style), "")
+        write!(out, "{}{:padding$}", title.styled(style), "")?;
+        if self.group > 0 {
+            let name = group_name(entry);
+            if !has_note {
+                return writeln!(out, "{name}");
+            }
+            let width = self.group + SMALL_GAP;
+            write!(out, "{name:<width$}")?;
+        }
+        writeln!(out, "{note}")
     }
+}
+
+fn group_name(entry: &Entry) -> &'static str {
+    entry.group().map_or("DONE", Group::name)
 }
 
 /// The number that names the item. The period tells it apart from the place.

@@ -92,7 +92,8 @@ fn show(out: &mut impl Write, mut entry: Entry, style: Style) -> Result<()> {
     Ok(())
 }
 
-fn from_home(link: String) -> String {
+/// Prints a path in the home folder with `~`.
+pub(crate) fn from_home(link: String) -> String {
     let home = dirs::home_dir();
     match home.as_ref().and_then(|home| Path::new(&link).strip_prefix(home).ok()) {
         Some(rest) => format!("~/{}", rest.display()),

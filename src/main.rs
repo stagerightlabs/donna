@@ -114,6 +114,17 @@ enum Command {
         #[command(flatten)]
         scope: Scope,
     },
+    /// Find tasks by words in their title, project, link or wait
+    Find {
+        /// What to look for: part of a word is enough, and every word must match
+        #[arg(value_name = "WORD", required = true)]
+        words: Vec<String>,
+        /// Print the finished tasks too
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
     /// List what was finished in the last 7 days, grouped by day
     History {
         /// Go back to the first finished task
@@ -239,7 +250,7 @@ enum Command {
 
 /// How `donna -h` groups the commands. Clap can only print them as one list.
 const COMMAND_GROUPS: [(&str, &[&str]); 5] = [
-    ("See", &["list", "show", "history", "projects"]),
+    ("See", &["list", "find", "show", "history", "projects"]),
     ("Decide", &["plan", "triage", "today", "soon", "later", "snooze", "wait"]),
     ("Work", &["start", "done", "reopen", "rank"]),
     ("Change", &["add", "edit", "delete"]),
@@ -297,13 +308,14 @@ fn scope(cli: &mut Cli) -> Option<Project> {
         Some(
             Command::Today { scope, .. }
             | Command::List { scope, .. }
+            | Command::Find { scope, .. }
             | Command::History { scope, .. }
             | Command::Plan { scope }
             | Command::Triage { scope },
         ) => scope.project.take(),
         Some(Command::Rank { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
-            let message = "before a command, --project works only with today, list, history, \
+            let message = "before a command, --project works only with today, list, find, history, \
                            plan, triage and rank";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
@@ -364,6 +376,16 @@ fn run(mut cli: Cli) -> Result<()> {
             Some(project) => write_project(&mut out, &app, project, all, cli.json, style)?,
             None => write_list(&mut out, &app, all, cli.json, style)?,
         },
+        Command::Find { words, all, .. } => {
+            let found = app.find(&words.join(" "), project)?;
+            if cli.json {
+                let done = found.done.iter().filter(|_| all);
+                let items: Vec<_> = found.open.iter().chain(done).collect();
+                writeln!(out, "{}", json!({ "items": items }))?;
+            } else {
+                print::found(&mut out, &found, project, all, style)?;
+            }
+        }
         Command::Rank { item_ref, place, .. } => {
             app.move_to(&item_ref, place, project)?;
             // The numbers of other items change too, so show the whole list.
