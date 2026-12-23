@@ -1,6 +1,6 @@
 //! What each command does. The CLI and the later TUI both call this.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use jiff::civil::Date;
@@ -560,26 +560,6 @@ impl App {
         self.store.import(&backup)?;
         Ok(backup.tasks.len())
     }
-
-    /// The files that `open` can show for an item. Fails when there are none.
-    pub fn files(&self, item_ref: &ItemRef) -> Result<Vec<PathBuf>> {
-        let link = self.show(item_ref)?.item.link;
-        match (link.as_deref().and_then(linked_file), link) {
-            (Some(path), _) => Ok(vec![path]),
-            (None, Some(link)) => bail!("{item_ref} links to {link}, which is not a file here"),
-            (None, None) => bail!("{item_ref} has no file to open"),
-        }
-    }
-}
-
-/// The file that a link names, when it exists.
-fn linked_file(link: &str) -> Option<PathBuf> {
-    let path = match link.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir()?.join(rest),
-        None => PathBuf::from(link),
-    };
-    // A relative path would depend on the folder where the command runs.
-    (path.is_absolute() && path.is_file()).then_some(path)
 }
 
 /// Says why an item can't be moved, and what to do about it.

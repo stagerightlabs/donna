@@ -6,7 +6,6 @@ use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
 use donna::app::{App, Changes, Choice, Due, Entry, Filing, Link};
-use donna::config::Config;
 use donna::dates::{DEFAULT_SNOOZE, When};
 use donna::item::{ItemRef, Place, Project};
 use donna::paths::Paths;
@@ -15,7 +14,6 @@ use donna::print;
 use donna::style::Style;
 use donna::terminal::Terminal;
 use donna::triage::Group;
-use donna::viewer;
 use donna::walk::walk;
 use serde_json::json;
 
@@ -26,7 +24,7 @@ const HISTORY_DAYS: i32 = 7;
 #[derive(Parser)]
 #[command(name = "donna", version)]
 struct Cli {
-    /// Print JSON, and never prompt or start another program
+    /// Print JSON
     #[arg(long, global = true)]
     json: bool,
 
@@ -205,11 +203,6 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
-    /// Open the file that an item links to
-    Open {
-        #[arg(value_name = "REF")]
-        item_ref: ItemRef,
-    },
     /// Complete a task
     Done {
         #[arg(value_name = "REF")]
@@ -372,18 +365,6 @@ fn run(mut cli: Cli) -> Result<()> {
             let entry = app.start(&item_ref)?;
             write_result(&mut out, text, "Started", &entry)?;
         }
-        Command::Open { item_ref } => {
-            let files = app.files(&item_ref)?;
-            if cli.json {
-                writeln!(out, "{}", json!({ "ref": item_ref, "paths": files }))?;
-                return Ok(());
-            }
-            for file in files {
-                if !(interactive && open_file(&paths, &file)?) {
-                    writeln!(out, "{}", file.display())?;
-                }
-            }
-        }
         Command::Done { item_ref } => {
             let finished = app.done(&item_ref)?;
             match text {
@@ -518,12 +499,6 @@ fn read_input(file: &Path) -> Result<String> {
         return io::read_to_string(io::stdin()).context("could not read stdin");
     }
     std::fs::read_to_string(file).with_context(|| format!("could not read {}", file.display()))
-}
-
-fn open_file(paths: &Paths, file: &Path) -> Result<bool> {
-    let config = Config::load(&paths.config)?;
-    let pager = std::env::var("PAGER").ok();
-    viewer::view(&config.viewer, pager.as_deref(), file)
 }
 
 fn write_result(
