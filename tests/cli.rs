@@ -98,6 +98,7 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["set", "1", "-p", "home", "--no-project"],
         &["-p", "home", "add", "Two"],
         &["-p", "home", "done", "1"],
+        &["-p", "home", "projects"],
         &["-p", "home", "list", "-p", "home"],
         &["set", "1", "--due", "3d", "--no-due"],
         &["snooze"],
@@ -375,4 +376,30 @@ fn filing_an_item_is_not_a_decision() {
     // With a decision beside it, the item is touched as usual.
     check(&donna, &["set", "1", "-p", "home", "--soon"], "soon", "marked soon");
     assert_eq!(donna.json(&["show", "1"])["project"], "home");
+}
+
+#[test]
+fn projects_are_counted_by_name() {
+    let donna = Donna::new();
+    assert_eq!(donna.text(&["projects"], 0).0, "  No open task has a project.\n");
+    donna.json(&["add", "Learn to juggle"]);
+    let none = "  No open task has a project.\n\n  1 open with no project\n";
+    assert_eq!(donna.text(&["projects"], 0).0, none);
+
+    donna.json(&["add", "Iron the cloth", "-p", "home", "--today"]);
+    donna.json(&["add", "Oil the gate", "-p", "garden"]);
+    donna.json(&["add", "Paint the shed", "-p", "garden", "--due", "today"]);
+    donna.json(&["add", "Mend the kite", "-p", "crafts"]);
+    donna.json(&["snooze", "3"]);
+    donna.json(&["done", "5"]);
+
+    let expected = "  garden   2 open   1 today\n  home     1 open   1 today\n\n  \
+                    1 open with no project\n";
+    assert_eq!(donna.text(&["projects"], 0).0, expected);
+    let all = donna.text(&["projects", "--all"], 0).0;
+    assert!(all.starts_with("  crafts   0 open\n  garden   2 open"), "{all}");
+    let json = donna.json(&["projects"]);
+    assert_eq!(json["no_project"], 1);
+    let garden = serde_json::json!({ "project": "garden", "open": 2, "today": 1 });
+    assert_eq!(json["projects"][0], garden);
 }

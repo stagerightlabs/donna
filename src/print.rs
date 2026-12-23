@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::app::Entry;
+use crate::app::{Entry, Projects};
 use crate::item::{Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
@@ -133,6 +133,31 @@ impl Columns {
         let padding = self.title.saturating_sub(title.width()) + GAP;
         writeln!(out, "{}{:padding$}{note}", title.styled(style), "")
     }
+}
+
+/// Prints a row for each project, and then a count of the items with none.
+pub fn projects(out: &mut impl Write, list: &Projects, style: Style) -> io::Result<()> {
+    let name_width = list.projects.iter().map(|p| width(&p.project.to_string())).max();
+    let open_width = list.projects.iter().map(|p| p.open.to_string().len()).max();
+    let (name_width, open_width) = (name_width.unwrap_or(0), open_width.unwrap_or(0));
+    for count in &list.projects {
+        let name = count.project.to_string();
+        let padding = name_width - width(&name) + GAP;
+        write!(out, "  {}{:padding$}", style.bold(&name), "")?;
+        write!(out, "{}", style.dim(&format!("{:>open_width$} open", count.open)))?;
+        if count.today > 0 {
+            write!(out, "{:GAP$}{} today", "", count.today)?;
+        }
+        writeln!(out)?;
+    }
+    if list.projects.is_empty() {
+        writeln!(out, "  No open task has a project.")?;
+    }
+    if list.no_project > 0 {
+        let text = format!("{} open with no project", list.no_project);
+        writeln!(out, "\n  {}", style.dim(&text))?;
+    }
+    Ok(())
 }
 
 /// Names the project at the end of a sentence, such as "Nothing is open in relay."
