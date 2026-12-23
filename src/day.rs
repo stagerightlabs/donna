@@ -83,14 +83,24 @@ fn add(
         return Ok(true);
     };
     let example: Vec<_> = [first].into_iter().chain(soon.next()).map(short).collect();
-    heading(out, 2, name, "Choose what else to do today.", style)?;
+    let about = if entries.iter().any(|entry| entry.group() == Some(Group::Today)) {
+        "TODAY is your plan so far. Pick the SOON tasks\n\
+         that you want to do today as well."
+    } else {
+        "TODAY is still empty. Pick the SOON tasks\n\
+         that you want to do today."
+    };
+    heading(out, 2, name, about, style)?;
     writeln!(out)?;
     let shown = |group| matches!(group, Group::Today | Group::Soon);
     print::groups(out, &entries, shown, project, style)?;
-    writeln!(out, "\n\n  Type the numbers to add, such as: {}", example.join(" "))?;
+    let tasks = if example.len() == 1 { "task" } else { "tasks" };
+    writeln!(out, "\n\n  To add tasks to TODAY, type their numbers from")?;
+    writeln!(out, "  the list above, with spaces between them.")?;
+    writeln!(out, "  For example, {} adds {tasks} {}.", example.join(" "), example.join(" and "))?;
     writeln!(out, "  Press Enter to add none, or q to stop.\n")?;
     let picked = loop {
-        let Some(text) = answer(input, out, "  Add: ")? else { return Ok(false) };
+        let Some(text) = answer(input, out, "  Tasks to add: ")? else { return Ok(false) };
         match pick(app, &text, project) {
             Ok(picked) => break picked,
             Err(e) => writeln!(out, "  {e:#}")?,
@@ -105,7 +115,7 @@ fn add(
         match app.set(&entry.item.item_ref, Some(Choice::Today), None, None) {
             Ok(entry) => {
                 write!(out, "  ")?;
-                print::result(out, "Set", &entry, style.indented(2))?;
+                print::result(out, "Added", &entry, style.indented(2))?;
             }
             // Another process finished the item.
             Err(e) => writeln!(out, "  {e:#}")?,
@@ -282,7 +292,7 @@ mod tests {
         let text =
             run(&mut app, &"t".repeat(leftovers), &[Some("4, 13"), Some("13 p1"), Some("")], None);
         assert!(text.contains(&format!("\n\n  Task 1 of {leftovers}\n")), "{text}");
-        assert!(text.contains("such as: 4 21\n"), "{text}");
+        assert!(text.contains("  For example, 4 21 adds tasks 4 and 21.\n"), "{text}");
         assert_eq!(text.matches("To move a task").count(), 1, "{text}");
         assert!(text.ends_with("new, 2 stale. To go through them: donna triage\n"), "{text}");
         assert_eq!(today(&app)[0], "13");
@@ -334,6 +344,7 @@ mod tests {
 
         let (_home, mut app) = app_with(&[SOON, None]);
         let text = run(&mut app, "", &[Some("")], None);
+        assert!(text.contains("TODAY is still empty") && text.contains("1 adds task 1."), "{text}");
         assert!(
             text.ends_with(
                 "  Nothing is planned for today.\n  1 new. To go through them: donna triage\n"
@@ -358,7 +369,7 @@ mod tests {
         }
         // Any open item can be added, and saying it twice changes nothing.
         let text = run(&mut app, "", &[Some(" 3,,1 task:3 "), Some("")], None);
-        assert_eq!(text.matches("  Set 3").count(), 1, "{text}");
+        assert_eq!(text.matches("  Added 3").count(), 1, "{text}");
         assert_eq!(today(&app), ["1", "3"]);
     }
 
@@ -411,8 +422,10 @@ mod tests {
             "Step",
             "You planned",
             "are back",
-            "Choose",
-            "Type",
+            "TODAY is",
+            "that you",
+            "To add",
+            "the list",
             "Press",
             "P1 is",
             "To move",
