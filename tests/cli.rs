@@ -105,6 +105,7 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["-p", "home", "projects"],
         &["-p", "home", "list", "-p", "home"],
         &["set", "1", "--due", "3d", "--no-due"],
+        &["set", "1", "--link", "ENG-245", "--no-link"],
         &["snooze"],
     ] {
         donna.text(args, 2);
@@ -383,6 +384,38 @@ fn filing_an_item_is_not_a_decision() {
     // With a decision beside it, the item is touched as usual.
     check(&donna, &["set", "1", "-p", "home", "--soon"], "soon", "marked soon");
     assert_eq!(donna.json(&["show", "1"])["project"], "home");
+}
+
+#[test]
+fn a_title_and_a_link_can_change() {
+    let donna = Donna::new();
+    std::fs::create_dir(donna.home.path().join("plans")).unwrap();
+    std::fs::create_dir(donna.home.path().join("ENG-245")).unwrap();
+    donna.json(&["add", "Oil the gate", "--link", "old.md"]);
+    // Stale, so a touch would show.
+    set_attention(&donna, "urgency = 'soon', last_touched = '2026-01-05T12:00:00Z'");
+    let before = donna.json(&["show", "1"]);
+    assert_eq!(before["group"], "stale");
+
+    let changed = donna.json(&["set", "1", "--title", " Paint\nthe gate ", "--link", "plans"]);
+    assert_eq!(changed["title"], "Paint the gate");
+    let link = changed["link"].as_str().unwrap();
+    assert!(link.starts_with('/') && link.ends_with("/plans"), "{link}");
+    assert_eq!(changed["last_touched"], before["last_touched"]);
+    assert_eq!(changed["group"], "stale");
+    assert_eq!(donna.json(&["show", "1"]), changed);
+
+    // A row ID is not the folder with the same name.
+    assert_eq!(donna.json(&["set", "1", "--link", "ENG-245"])["link"], "ENG-245");
+    for args in [&["set", "1", "--title", " "][..], &["set", "1", "--no-due", "--link", " "]] {
+        donna.text(args, 1);
+    }
+    let cleared = donna.json(&["set", "1", "--no-link", "--soon"]);
+    assert!(cleared["link"].is_null());
+    assert_eq!((&cleared["title"], &cleared["group"]), (&changed["title"], &"soon".into()));
+
+    donna.json(&["done", "1"]);
+    assert!(donna.text(&["set", "1", "--title", "Late"], 1).1.contains("already done"));
 }
 
 #[test]
