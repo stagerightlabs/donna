@@ -5,9 +5,8 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::app::{App, Entry};
+use crate::app::{App, Choice, Entry};
 use crate::dates::{DEFAULT_SNOOZE, When};
-use crate::item::Urgency;
 use crate::print;
 use crate::style::Style;
 use crate::terminal::Key;
@@ -15,7 +14,7 @@ use crate::triage::Group;
 
 /// The text before a key, the key, and the text after it.
 const KEYS: [(&str, &str, &str); 8] = [
-    ("", "n", "ow"),
+    ("", "t", "oday"),
     ("", "s", "oon"),
     ("", "l", "ater"),
     ("snoo", "z", "e"),
@@ -91,9 +90,9 @@ fn ask(
         writeln!(out, "\n  {}\n", keys(style))?;
         out.flush()?;
         let (result, saved) = match input.key()? {
-            Key::Char('n') => ("Set", app.set(item_ref, Some(Urgency::Now), None)),
-            Key::Char('s') => ("Set", app.set(item_ref, Some(Urgency::Soon), None)),
-            Key::Char('l') => ("Set", app.set(item_ref, Some(Urgency::Later), None)),
+            Key::Char('t') => ("Set", app.set(item_ref, Some(Choice::Today), None)),
+            Key::Char('s') => ("Set", app.set(item_ref, Some(Choice::Soon), None)),
+            Key::Char('l') => ("Set", app.set(item_ref, Some(Choice::Later), None)),
             Key::Char('z') => {
                 let prompt =
                     format!("  Until (tomorrow, friday, 3d, YYYY-MM-DD) [{DEFAULT_SNOOZE}]: ");
@@ -176,10 +175,10 @@ mod tests {
             app.add(title, None, None, None).unwrap();
         }
         // `x` does nothing.
-        run(&mut app, "nxslzwd ", &[Some("3d"), Some("Sam")]);
+        run(&mut app, "txslzwd ", &[Some("3d"), Some("Sam")]);
         let reasons: Vec<_> = (1..=7).map(|id| reason(&app, id)).collect();
         let expected = [
-            "marked now",
+            "planned for today",
             "marked soon",
             "marked later",
             "snoozed for 3 days",

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use jiff::civil::Date;
 use jiff::{Timestamp, Unit, ZonedDateTime};
 use serde::Serialize;
 
@@ -33,6 +34,25 @@ impl Entry {
     }
 }
 
+/// When to do an item.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Choice {
+    Today,
+    Soon,
+    Later,
+}
+
+impl Choice {
+    /// An item is planned for a day or has an urgency, never both.
+    fn apply(self, attention: &mut Attention, today: Date) {
+        (attention.planned_for, attention.urgency) = match self {
+            Self::Today => (Some(today), None),
+            Self::Soon => (None, Some(Urgency::Soon)),
+            Self::Later => (None, Some(Urgency::Later)),
+        };
+    }
+}
+
 /// A new deadline, or none.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Due {
@@ -54,7 +74,7 @@ impl App {
         title: &str,
         link: Option<&str>,
         due: Option<When>,
-        urgency: Option<Urgency>,
+        choice: Option<Choice>,
     ) -> Result<Entry> {
         let title = one_line(title);
         if title.is_empty() {
@@ -65,7 +85,9 @@ impl App {
         let created_at = to_second(&now)?;
         let mut attention = Attention::new(created_at);
         attention.due = due.map(|when| when.on(now.date())).transpose()?;
-        attention.urgency = urgency;
+        if let Some(choice) = choice {
+            choice.apply(&mut attention, now.date());
+        }
         let item = self.store.add_task(&title, link.as_deref(), created_at, &attention)?;
         Ok(Entry::new(item, &now))
     }
@@ -83,10 +105,10 @@ impl App {
         Ok(entries)
     }
 
-    /// The items that need attention now.
-    pub fn next(&self) -> Result<Vec<Entry>> {
+    /// The items that need attention today.
+    pub fn today(&self) -> Result<Vec<Entry>> {
         let mut entries = self.list()?;
-        entries.retain(|entry| entry.group() == Some(Group::Now));
+        entries.retain(|entry| entry.group() == Some(Group::Today));
         Ok(entries)
     }
 
@@ -102,11 +124,11 @@ impl App {
         Ok(Entry::new(item, &ZonedDateTime::now()))
     }
 
-    /// A new urgency is a new decision, so it also ends a snooze or a wait.
+    /// A new choice is a new decision, so it also ends a snooze or a wait.
     pub fn set(
         &mut self,
         item_ref: &ItemRef,
-        urgency: Option<Urgency>,
+        choice: Option<Choice>,
         due: Option<Due>,
     ) -> Result<Entry> {
         self.change(item_ref, |item, now| {
@@ -115,8 +137,8 @@ impl App {
                 Some(Due::Clear) => item.attention.due = None,
                 None => {}
             }
-            if urgency.is_some() {
-                item.attention.urgency = urgency;
+            if let Some(choice) = choice {
+                choice.apply(&mut item.attention, now.date());
                 item.attention.attention_at = None;
                 item.attention.waiting_on = None;
             }
@@ -131,6 +153,7 @@ impl App {
                 bail!("a snooze must end after today");
             }
             item.attention.attention_at = Some(back);
+            item.attention.planned_for = None;
             Ok(())
         })
     }
@@ -143,13 +166,13 @@ impl App {
         }
         self.change(item_ref, |item, _| {
             item.attention.waiting_on = Some(who);
-            // Else the item would stay in NOW, and the wait would change nothing.
-            item.attention.urgency = item.attention.urgency.filter(|u| *u != Urgency::Now);
+            // Else the item would stay in TODAY, and the wait would change nothing.
+            item.attention.planned_for = None;
             Ok(())
         })
     }
 
-    /// Ends a snooze or a wait.
+    /// Ends a snooze or a wait. An item planned for a day keeps it.
     pub fn start(&mut self, item_ref: &ItemRef) -> Result<Entry> {
         self.change(item_ref, |item, _| {
             item.progress = Progress::InProgress;
@@ -160,7 +183,7 @@ impl App {
     }
 
     /// Edits an open item. Any edit also answers a snooze that is over,
-    /// or the item would stay in NOW whatever the edit was.
+    /// or the item would stay in TODAY whatever the edit was.
     fn change(
         &mut self,
         item_ref: &ItemRef,

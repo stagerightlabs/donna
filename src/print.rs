@@ -194,6 +194,9 @@ pub fn details(out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<
     if let Some(urgency) = attention.urgency {
         field("Urgency", urgency.as_str())?;
     }
+    if let Some(day) = attention.planned_for {
+        field("Planned", &day.to_string())?;
+    }
     if let Some(due) = attention.due {
         field("Due", &due.to_string())?;
     }
@@ -242,8 +245,8 @@ mod tests {
         use Group::*;
         let long = "Refresh the settings screen so that long names wrap and stay readable";
         vec![
-            entry(1, "Return the books", Some("/tmp/a.md"), Now, Some("overdue by 3 days")),
-            entry(12, "Fix the tap", Some("ENG-245"), Now, None),
+            entry(1, "Return the books", Some("/tmp/a.md"), Today, Some("overdue by 3 days")),
+            entry(12, "Fix the tap", Some("ENG-245"), Today, None),
             entry(3, long, Some("https://example.test/"), Soon, Some("due in 5 days")),
             entry(4, "Build a kite", None, Later, None),
             entry(5, "Sort photos", None, Snoozed, Some("for 3 days")),
@@ -259,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_pipe_gets_whole_titles() {
-        let expected = "  NOW  2
+        let expected = "  TODAY  2
 
      1   Return the books ↗                                             overdue by 3 days
     12   Fix the tap  ENG-245
@@ -277,7 +280,7 @@ mod tests {
 
     #[test]
     fn a_terminal_gets_titles_that_fit() {
-        let expected = "  NOW  2
+        let expected = "  TODAY  2
 
      1   Return the books ↗                                    overdue by 3 days
     12   Fix the tap  ENG-245
@@ -310,7 +313,7 @@ mod tests {
     fn emphasis_does_not_move_the_columns() {
         let mut text = open_groups(&sample(), Style::new(true, Some(80)));
         assert!(text.contains("\x1b[31moverdue by 3 days\x1b[0m"), "{text}");
-        assert!(text.contains("\x1b[1mNOW\x1b[0m"), "{text}");
+        assert!(text.contains("\x1b[1mTODAY\x1b[0m"), "{text}");
         for code in ["\x1b[0m", "\x1b[1m", "\x1b[2m", "\x1b[31m"] {
             text = text.replace(code, "");
         }
@@ -325,7 +328,7 @@ mod tests {
             String::from_utf8(out).unwrap()
         };
         let mut sample = sample();
-        assert_eq!(print(&sample[1], None), "Set 12  Fix the tap  ENG-245  → NOW\n");
+        assert_eq!(print(&sample[1], None), "Set 12  Fix the tap  ENG-245  → TODAY\n");
         assert_eq!(print(&sample[4], None), "Set 5  Sort photos  → SNOOZED, for 3 days\n");
         assert!(width(print(&sample[2], Some(60)).trim_end()) <= 60);
         sample[3].verdict = None;

@@ -15,7 +15,7 @@ struct Args {
     #[arg(long, default_value_t = 1)]
     seed: u64,
     /// The number of tasks. The named cases are always there.
-    #[arg(long, default_value_t = 22)]
+    #[arg(long, default_value_t = 26)]
     tasks: usize,
 }
 
