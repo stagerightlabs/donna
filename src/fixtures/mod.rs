@@ -71,6 +71,7 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
     let d = Spec::default;
     let soon = Some(Urgency::Soon);
     let (home, garden) = (Some("home"), Some("garden"));
+    let (party, crafts) = (Some("party"), Some("crafts"));
     let specs = [
         (
             "overdue",
@@ -87,19 +88,19 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "due-today",
             "Post the birthday card",
-            Spec { due: Some(0), project: home, ..d() },
+            Spec { due: Some(0), project: party, ..d() },
             Some((Today, "due today")),
         ),
         (
             "due-tomorrow",
             "Pay the window cleaner",
-            Spec { due: Some(1), waiting_on: Some("Alex"), ..d() },
+            Spec { due: Some(1), waiting_on: Some("Alex"), project: home, ..d() },
             Some((Soon, "due tomorrow")),
         ),
         (
             "snoozed",
             "Sort the photo box",
-            Spec { back: Some(1), urgency: soon, ..d() },
+            Spec { back: Some(1), urgency: soon, project: home, ..d() },
             Some((Snoozed, "snoozed until tomorrow")),
         ),
         (
@@ -117,13 +118,20 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "planned-today",
             "Fix the dripping tap",
-            Spec { planned: Some(0), ..d() },
+            Spec { planned: Some(0), project: home, ..d() },
             Some((Today, "planned for today")),
         ),
         (
             "waiting",
             "Book the band",
-            Spec { waiting_on: Some("Robin"), urgency: soon, started: true, untouched: 20, ..d() },
+            Spec {
+                waiting_on: Some("Robin"),
+                urgency: soon,
+                started: true,
+                untouched: 20,
+                project: party,
+                ..d()
+            },
             Some((Waiting, "waiting on Robin")),
         ),
         (
@@ -153,7 +161,7 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "started",
             "Knit the scarf with the striped pattern from the library book, and leave enough wool for the matching hat",
-            Spec { started: true, untouched: 1, ..d() },
+            Spec { started: true, untouched: 1, project: crafts, ..d() },
             Some((Soon, "in progress")),
         ),
         (
@@ -165,7 +173,7 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "later",
             "Build a kite",
-            Spec { urgency: Some(Urgency::Later), untouched: 20, ..d() },
+            Spec { urgency: Some(Urgency::Later), untouched: 20, project: crafts, ..d() },
             Some((Later, "marked later")),
         ),
         (
@@ -174,7 +182,12 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
             Spec { due: Some(8), project: garden, ..d() },
             Some((Later, "due in 8 days")),
         ),
-        ("done", "Water the plants", Spec { done: true, due: Some(-1), ..d() }, None),
+        (
+            "done",
+            "Water the plants",
+            Spec { done: true, due: Some(-1), project: crafts, ..d() },
+            None,
+        ),
         (
             "planned-yesterday",
             "Iron the tablecloth",
@@ -190,13 +203,13 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         (
             "due-tomorrow-and-snoozed",
             "Wrap the present",
-            Spec { due: Some(1), back: Some(4), ..d() },
+            Spec { due: Some(1), back: Some(4), project: party, ..d() },
             Some((Soon, "due tomorrow")),
         ),
         (
             "due-tomorrow-and-back",
             "Bake the bread",
-            Spec { due: Some(1), back: Some(0), ..d() },
+            Spec { due: Some(1), back: Some(0), project: party, ..d() },
             Some((Today, "back from a snooze")),
         ),
     ];
@@ -206,6 +219,24 @@ pub fn named(now: &ZonedDateTime) -> Vec<Case> {
         expected,
     });
     cases.collect()
+}
+
+/// The named cases at the top of the sandbox's order. The order differs from the ids on purpose,
+/// or a list would look the same with the order broken. The other items follow by id.
+const FIRST: [&str; 6] = [
+    "planned-today",
+    "due-tomorrow-and-back",
+    "due-this-week",
+    "due-today",
+    "planned-days-ago",
+    "overdue",
+];
+
+/// The ids of the first items in the order.
+pub fn first(now: &ZonedDateTime) -> Vec<ItemRef> {
+    let cases = named(now);
+    let find = |name| cases.iter().find(|case| case.name == name).expect("the case exists");
+    FIRST.map(|name| find(name).item.item_ref.clone()).into()
 }
 
 /// The named cases, then random filler up to `count` items. Tests never check the filler.
@@ -233,6 +264,7 @@ pub fn tasks(seed: u64, count: usize, now: &ZonedDateTime) -> Vec<Item> {
             4 => spec.urgency = Some(random.pick(&[Urgency::Soon, Urgency::Later])),
             _ => {}
         }
+        spec.project = random.pick(&[None, Some("home"), Some("garden"), Some("crafts")]);
         items.push(build(id, title, spec, now));
     }
     items

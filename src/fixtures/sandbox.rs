@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use jiff::ZonedDateTime;
 
-use super::tasks;
+use super::{first, tasks};
 use crate::item::ItemRef;
 use crate::paths::Paths;
 use crate::store::Store;
@@ -62,6 +62,13 @@ pub fn write(dir: &Path, seed: u64, count: usize, now: &ZonedDateTime) -> Result
             store.finish_task(&added.item_ref, done_at)?;
         }
     }
+    let first = first(now);
+    store.reorder(|items| {
+        let mut order: Vec<_> = items.into_iter().map(|item| item.item_ref).collect();
+        // The sort is stable, so the other items keep their order.
+        order.sort_by_key(|item| first.iter().position(|i| i == item).unwrap_or(first.len()));
+        Ok(order)
+    })?;
     Ok(items.len())
 }
 
@@ -85,6 +92,19 @@ mod tests {
             }
             assert_eq!(store.task(&ItemRef::Task(count as i64 + 1)).unwrap(), None);
         }
+    }
+
+    #[test]
+    fn the_order_is_not_the_order_of_the_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = ZonedDateTime::now();
+        write(dir.path(), 1, 0, &now).unwrap();
+        let open = Store::open(&dir.path().join("donna.db")).unwrap().open_tasks().unwrap();
+        let order: Vec<_> = open.into_iter().map(|item| item.item_ref).collect();
+        let first = first(&now);
+        assert!(!first.is_sorted());
+        assert_eq!(order[..first.len()], first);
+        assert!(order[first.len()..].is_sorted());
     }
 
     #[test]
