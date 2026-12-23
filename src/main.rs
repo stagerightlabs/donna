@@ -89,7 +89,7 @@ enum Command {
     /// Show what needs attention today, or plan a task for today
     Today {
         /// A task to plan for today, such as 3, which ends its snooze or wait
-        #[arg(value_name = "REF", conflicts_with = "project")]
+        #[arg(value_name = "TASK", conflicts_with = "project")]
         item_ref: Option<ItemRef>,
         #[command(flatten)]
         scope: Scope,
@@ -97,13 +97,13 @@ enum Command {
     /// Do a task in the next week or so, and end its snooze or wait
     Soon {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
     },
     /// Put a task in LATER, and end its snooze or wait
     Later {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
     },
     /// List open tasks in groups, and count the later and snoozed ones
@@ -130,7 +130,7 @@ enum Command {
     /// Change a task's place in the order of TODAY, or of a project
     Rank {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
         /// The new place: p1 is the first
         place: Place,
@@ -152,7 +152,7 @@ enum Command {
     /// Show everything about a task: its link, deadline, project and state
     Show {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
     },
     /// Change a task's title, link, deadline or project
@@ -162,7 +162,7 @@ enum Command {
         .multiple(true))]
     Edit {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
         /// The deadline: today, tomorrow, a weekday, 3d or YYYY-MM-DD
         #[arg(long, value_name = "WHEN")]
@@ -189,7 +189,7 @@ enum Command {
     /// Hide a task until a day, unless its deadline comes first
     Snooze {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
         /// Tomorrow, a weekday, 3d or YYYY-MM-DD
         #[arg(default_value = DEFAULT_SNOOZE)]
@@ -198,7 +198,7 @@ enum Command {
     /// Hold a task until a person, an event or another task is ready
     Wait {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
         /// Such as "Sam", or a task that ends the wait when it is done: its number, or the row
         /// ID that it links to
@@ -207,19 +207,19 @@ enum Command {
     /// Mark a task as in progress, and end its snooze or wait
     Start {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
     },
     /// Complete a task
     Done {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
     },
     /// Remove a task for good, without asking (for finished work, use `done`)
     Delete {
         /// The number at the start of a row, such as 3
-        #[arg(value_name = "REF")]
+        #[arg(value_name = "TASK")]
         item_ref: ItemRef,
     },
     /// Print every task as JSON, for a backup
@@ -592,7 +592,7 @@ mod tests {
             }
             let help = sub.render_long_help().to_string();
             // Lists and docs say "task".
-            assert!(!help.contains("item"), "{help}");
+            assert!(!help.contains("item") && !help.contains("REF"), "{help}");
             let asks = ["plan", "triage"].contains(&&*name);
             assert_eq!(help.contains("--json"), !asks, "{help}");
         }
