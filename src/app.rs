@@ -35,6 +35,23 @@ impl Entry {
     }
 }
 
+/// How much open work each project has.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Projects {
+    /// In order of name.
+    pub projects: Vec<ProjectCount>,
+    /// Open items with no project.
+    pub no_project: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectCount {
+    pub project: Project,
+    pub open: usize,
+    /// How many of the open items are in TODAY.
+    pub today: usize,
+}
+
 /// When to do an item.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Choice {
@@ -127,6 +144,24 @@ impl App {
             (entry.group(), due.is_none(), due)
         });
         Ok(entries)
+    }
+
+    /// Counts the open items of each project. With `all`, finished projects count zero.
+    pub fn projects(&self, all: bool) -> Result<Projects> {
+        let names = self.store.projects(all)?;
+        let entries = self.list(None)?;
+        let count = |project: Option<&Project>| {
+            let entries = entries.iter().filter(|e| e.item.attention.project.as_ref() == project);
+            entries.fold((0, 0), |(open, today), entry| {
+                (open + 1, today + usize::from(entry.group() == Some(Group::Today)))
+            })
+        };
+        let no_project = count(None).0;
+        let projects = names.into_iter().map(|project| {
+            let (open, today) = count(Some(&project));
+            ProjectCount { project, open, today }
+        });
+        Ok(Projects { projects: projects.collect(), no_project })
     }
 
     /// A name that nothing has is probably a typo, and an empty list would hide it.

@@ -96,6 +96,12 @@ enum Command {
         #[command(flatten)]
         scope: Scope,
     },
+    /// List the projects that have open tasks
+    Projects {
+        /// List the finished projects too
+        #[arg(long)]
+        all: bool,
+    },
     /// Answer for each new or stale item with one key
     Triage {
         #[command(flatten)]
@@ -256,6 +262,14 @@ fn run(mut cli: Cli) -> Result<()> {
             } else {
                 let shown = |group| all || !matches!(group, Group::Later | Group::Snoozed);
                 print::groups(&mut out, &entries, shown, project, style)?;
+            }
+        }
+        Command::Projects { all } => {
+            let projects = app.projects(all)?;
+            if cli.json {
+                writeln!(out, "{}", json!(projects))?;
+            } else {
+                print::projects(&mut out, &projects, style)?;
             }
         }
         Command::Triage { .. } => walk(&mut app, &mut Terminal, &mut out, project, style)?,

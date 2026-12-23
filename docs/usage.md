@@ -54,9 +54,12 @@ donna set 3 -p relay                   # move a task
 donna set 3 --no-project               # take it out again
 donna -p relay                         # what needs attention today, in one project
 donna list -p relay                    # also for today and triage
+donna projects                         # every project with open tasks
 ```
 
 A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
+
+`donna projects` counts the open tasks in each project, snoozed ones too, and how many are in TODAY. The last line counts the tasks with no project. `donna projects --all` adds the projects where everything is finished.
 
 Moving a task to a project does not count as working on it. A stale task stays in STALE.
 
