@@ -287,6 +287,73 @@ fn an_import_does_not_reuse_the_number_of_a_deleted_task() {
     assert_eq!(new.json(&["add", "Something else"])["ref"], "task:3");
 }
 
+/// Moves the time that a task was finished back by whole days.
+fn finish_days_ago(donna: &Donna, id: i64, days: i64) {
+    let database = rusqlite::Connection::open(donna.home.path().join("donna.db")).unwrap();
+    let sql = "UPDATE tasks SET done_at = strftime('%Y-%m-%dT%H:%M:%SZ', done_at, ?2)
+               WHERE id = ?1";
+    assert_eq!(database.execute(sql, (id, format!("-{days} days"))).unwrap(), 1);
+}
+
+#[test]
+fn today_shows_what_was_finished_today() {
+    let donna = Donna::new();
+    donna.json(&["add", "Paint the gate", "--today", "-p", "garden"]);
+    donna.json(&["add", "Buy paint", "-p", "home"]);
+    donna.json(&["add", "Oil the gate"]);
+    donna.json(&["add", "Hang the sign"]);
+    assert!(!donna.text(&[], 0).0.contains("DONE"));
+
+    donna.json(&["done", "2"]);
+    donna.json(&["done", "3"]);
+    finish_days_ago(&donna, 3, 1);
+    let expected = "  TODAY  1\n\n  1.  P1  garden: Paint the gate\n\n\n  \
+                    DONE  1\n\n  2.      home: Buy paint\n\n\n  1 new\n";
+    assert_eq!(donna.text(&[], 0).0, expected);
+    assert!(!donna.text(&["-p", "garden"], 0).0.contains("DONE"));
+    let json = donna.json(&["today"]);
+    assert_eq!(
+        (&json["items"][0]["ref"], &json["done"][0]["ref"]),
+        (&"task:1".into(), &"task:2".into())
+    );
+    assert_eq!(json["done"].as_array().unwrap().len(), 1);
+
+    donna.json(&["done", "1"]);
+    let text = donna.text(&[], 0).0;
+    assert!(text.starts_with("  Nothing is left for today.\n\n  DONE  2\n"), "{text}");
+}
+
+#[test]
+fn history_groups_finished_tasks_by_day() {
+    let donna = Donna::new();
+    assert_eq!(donna.text(&["history", "--all"], 0).0, "  Nothing is finished.\n");
+    for (id, days) in [(1, 0), (2, 1), (3, 6), (4, 7)] {
+        donna.json(&["add", &format!("Task {id}"), "-p", if id == 2 { "home" } else { "garden" }]);
+        donna.json(&["done", &id.to_string()]);
+        finish_days_ago(&donna, id, days);
+    }
+    donna.json(&["add", "Still open"]);
+
+    let text = donna.text(&["history"], 0).0;
+    let start = "  DONE TODAY  1\n\n  1.  garden: Task 1\n\n\n  \
+                 DONE YESTERDAY  1\n\n  2.  home: Task 2\n\n\n  DONE ";
+    assert!(text.starts_with(start), "{text}");
+    assert!(text.ends_with("\n\n  3.  garden: Task 3\n\n\n  1 older\n"), "{text}");
+    assert!(!text.contains("open"));
+
+    let refs = |args: &[&str]| -> Vec<String> {
+        let list = donna.json(args);
+        let items = list["items"].as_array().unwrap().iter();
+        items.map(|item| item["ref"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(refs(&["history"]), ["task:1", "task:2", "task:3"]);
+    assert_eq!(refs(&["history", "--all"]), ["task:1", "task:2", "task:3", "task:4"]);
+    assert_eq!(refs(&["history", "-p", "home"]), ["task:2"]);
+    finish_days_ago(&donna, 2, 20);
+    let text = donna.text(&["history", "-p", "home"], 0).0;
+    assert_eq!(text, "  Nothing was finished in the last 7 days in home.\n\n  1 older\n");
+}
+
 fn set_attention(donna: &Donna, assignment: &str) {
     let database = rusqlite::Connection::open(donna.home.path().join("donna.db")).unwrap();
     database.execute(&format!("UPDATE attention SET {assignment}"), []).unwrap();

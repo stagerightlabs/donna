@@ -19,6 +19,9 @@ use donna::viewer;
 use donna::walk::walk;
 use serde_json::json;
 
+/// How far back `history` goes, with today as the first day.
+const HISTORY_DAYS: i32 = 7;
+
 /// What needs attention now, and why.
 #[derive(Parser)]
 #[command(name = "donna", version)]
@@ -92,6 +95,14 @@ enum Command {
     /// List open items in groups, with only a count of later and snoozed items
     List {
         /// Print the later and snoozed items too
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// List what was finished in the last 7 days, grouped by day
+    History {
+        /// Go back to the first finished task
         #[arg(long)]
         all: bool,
         #[command(flatten)]
@@ -234,13 +245,13 @@ fn scope(cli: &mut Cli) -> Option<Project> {
         Some(
             Command::Today { scope }
             | Command::List { scope, .. }
+            | Command::History { scope, .. }
             | Command::Day { scope }
             | Command::Triage { scope },
         ) => scope.project.take(),
         Some(Command::Move { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
-            let message =
-                "before a command, --project works only with today, list, day, triage and move";
+            let message = "before a command, --project works only with today, list, history, day, triage and move";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
         Some(_) => None,
@@ -284,6 +295,9 @@ fn run(mut cli: Cli) -> Result<()> {
             write_result(&mut out, text, "Added", &entry)?;
         }
         Command::Today { .. } => write_today(&mut out, &app, project, cli.json, style)?,
+        Command::History { all, .. } => {
+            write_history(&mut out, &app, project, all, cli.json, style)?
+        }
         Command::List { all, .. } => match project {
             Some(project) => write_project(&mut out, &app, project, all, cli.json, style)?,
             None => write_list(&mut out, &app, all, cli.json, style)?,
@@ -404,20 +418,52 @@ fn write_today(
     json: bool,
     style: Style,
 ) -> Result<()> {
+    let done = app.history(project, Some(1))?.entries.into_iter().map(|(_, entry)| entry);
+    let done: Vec<_> = done.collect();
     if json {
-        writeln!(out, "{}", json!({ "items": app.today(project)? }))?;
+        writeln!(out, "{}", json!({ "items": app.today(project)?, "done": done }))?;
         return Ok(());
     }
     // The other groups are counted below the ones that need attention.
-    let entries = app.list(project)?;
+    let mut entries = app.list(project)?;
     let is_today = |group| group == Group::Today;
     if !entries.iter().any(|entry| entry.group().is_some_and(is_today)) {
-        writeln!(out, "  Nothing is planned for today{}.", print::scope(project))?;
-        if !entries.is_empty() {
+        let state = if done.is_empty() { "planned" } else { "left" };
+        writeln!(out, "  Nothing is {state} for today{}.", print::scope(project))?;
+        if !(entries.is_empty() && done.is_empty()) {
             writeln!(out)?;
         }
     }
+    // TODAY is the first group.
+    let today = entries.iter().filter(|entry| entry.group().is_some_and(is_today)).count();
+    entries.splice(today..today, done);
     print::groups(out, &entries, is_today, project, style)?;
+    Ok(())
+}
+
+fn write_history(
+    out: &mut impl Write,
+    app: &App,
+    project: Option<&Project>,
+    all: bool,
+    json: bool,
+    style: Style,
+) -> Result<()> {
+    let history = app.history(project, (!all).then_some(HISTORY_DAYS))?;
+    if json {
+        let items: Vec<_> = history.entries.iter().map(|(_, entry)| entry).collect();
+        writeln!(out, "{}", json!({ "items": items }))?;
+        return Ok(());
+    }
+    if history.entries.is_empty() {
+        let scope = print::scope(project);
+        if all {
+            writeln!(out, "  Nothing is finished{scope}.")?;
+        } else {
+            writeln!(out, "  Nothing was finished in the last {HISTORY_DAYS} days{scope}.")?;
+        }
+    }
+    print::history(out, &history, project, style)?;
     Ok(())
 }
 

@@ -29,6 +29,17 @@ A `↗` means that the item links to a file, folder or URL, and a short row ID s
 
 In a terminal, long titles are cut to fit. A pipe or a file gets whole titles and no color. To turn color off in a terminal, set `NO_COLOR=1`.
 
+## See what you finished
+
+```bash
+donna history          # the last 7 days
+donna history --all    # everything
+```
+
+`donna` also has a DONE section with the tasks that you finished today. It is not there when there are none.
+
+`donna history` groups finished tasks by day, with the newest first. The 7 days include today, and older tasks are only counted. `donna` and `donna history` both take `-p` for one project. Deleted tasks are not listed.
+
 ## Add work
 
 ```bash
@@ -108,7 +119,7 @@ donna list -p relay                    # everything open in one project
 donna projects                         # every project with open tasks
 ```
 
-`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `day` and `triage`.
+`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `history`, `day` and `triage`.
 
 A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
 
@@ -188,7 +199,7 @@ Every command except `triage` and `day` takes `--json`. With it, Donna never pro
 donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 ```
 
-`donna list --json` includes the later items, but needs `--all` for the snoozed ones. The JSON can still change.
+`donna today --json` has the open items in `items`, and what was finished today in `done`. `donna list --json` includes the later items, but needs `--all` for the snoozed ones. The JSON can still change.
 
 `donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`.
 

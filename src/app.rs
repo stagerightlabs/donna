@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use jiff::civil::Date;
-use jiff::{Timestamp, Unit, ZonedDateTime};
+use jiff::{Timestamp, ToSpan, Unit, ZonedDateTime};
 use serde::Serialize;
 
 use crate::backup::Backup;
@@ -76,6 +76,16 @@ pub struct Deleted {
     /// One for each wait on its row ID that nothing can end now.
     #[serde(skip)]
     pub warnings: Vec<String>,
+}
+
+/// Finished items, the newest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct History {
+    /// Each with the local day it was finished on.
+    pub entries: Vec<(Date, Entry)>,
+    /// How many were finished before the first day that was asked for.
+    pub older: usize,
+    pub today: Date,
 }
 
 /// How much open work each project has.
@@ -299,6 +309,31 @@ impl App {
         let mut entries = self.list(project)?;
         entries.retain(|entry| entry.group() == Some(Group::Today));
         Ok(entries)
+    }
+
+    /// The items that were finished in the last `days` days, where 1 is only today, or in all.
+    pub fn history(&self, project: Option<&Project>, days: Option<i32>) -> Result<History> {
+        if let Some(project) = project {
+            self.check_exists(project)?;
+        }
+        let now = ZonedDateTime::now();
+        let today = now.date();
+        let first = days.map(|days| today.saturating_sub((days - 1).days()));
+        let blockers = self.store.blockers()?;
+        let mut history = History { entries: Vec::new(), older: 0, today };
+        for item in self.store.finished_tasks()? {
+            let Some(done_at) = item.done_at else { continue };
+            if project.is_some() && item.attention.project.as_ref() != project {
+                continue;
+            }
+            let day = done_at.to_zoned_datetime(now.time_zone().clone()).date();
+            if first.is_some_and(|first| day < first) {
+                history.older += 1;
+            } else {
+                history.entries.push((day, Entry::new(item, &blockers, &now)));
+            }
+        }
+        Ok(history)
     }
 
     /// The items that `day` asks about, in the shared order.
