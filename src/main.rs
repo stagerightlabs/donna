@@ -8,6 +8,7 @@ use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
 use donna::app::{App, Choice, Due, Entry, Filing};
 use donna::config::Config;
 use donna::dates::{DEFAULT_SNOOZE, When};
+use donna::day::day;
 use donna::item::{ItemRef, Place, Project};
 use donna::paths::Paths;
 use donna::print;
@@ -93,6 +94,11 @@ enum Command {
         /// Print the later and snoozed items too
         #[arg(long)]
         all: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// Start the day: clear what is left over, add tasks, and put them in order
+    Day {
         #[command(flatten)]
         scope: Scope,
     },
@@ -204,12 +210,15 @@ fn scope(cli: &mut Cli) -> Option<Project> {
     let after = match &mut cli.command {
         None => None,
         Some(
-            Command::Today { scope } | Command::List { scope, .. } | Command::Triage { scope },
+            Command::Today { scope }
+            | Command::List { scope, .. }
+            | Command::Day { scope }
+            | Command::Triage { scope },
         ) => scope.project.take(),
         Some(Command::Move { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
             let message =
-                "before a command, --project works only with today, list, triage and move";
+                "before a command, --project works only with today, list, day, triage and move";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
         Some(_) => None,
@@ -226,13 +235,18 @@ fn run(mut cli: Cli) -> Result<()> {
     let project = project.as_ref();
     let mut out = io::stdout().lock();
     let interactive = io::stdin().is_terminal() && out.is_terminal();
-    if let Some(Command::Triage { .. }) = cli.command {
+    let asks = match cli.command {
+        Some(Command::Triage { .. }) => Some("triage"),
+        Some(Command::Day { .. }) => Some("day"),
+        _ => None,
+    };
+    if let Some(name) = asks {
         if cli.json {
-            let message = "triage asks questions, so it cannot be used with --json";
+            let message = format!("{name} asks questions, so it cannot be used with --json");
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit();
         }
         if !interactive {
-            bail!("triage needs a terminal");
+            bail!("{name} needs a terminal");
         }
     }
     let style = Style::from_env();
@@ -268,6 +282,7 @@ fn run(mut cli: Cli) -> Result<()> {
                 print::projects(&mut out, &projects, style)?;
             }
         }
+        Command::Day { .. } => day(&mut app, &mut Terminal, &mut out, project, style)?,
         Command::Triage { .. } => walk(&mut app, &mut Terminal, &mut out, project, style)?,
         Command::Show { item_ref } => {
             let entry = app.show(&item_ref)?;

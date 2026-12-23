@@ -8,6 +8,7 @@ Donna is at an early stage. Today it keeps tasks, and the commands can still cha
 donna add "Pay the rent" --due friday
 donna              # what needs attention today
 donna list         # everything open, in groups
+donna day          # plan the day: leftovers, new picks, order
 donna triage       # sort new and stale items, one key each
 donna done 1
 ```

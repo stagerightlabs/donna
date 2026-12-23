@@ -48,22 +48,36 @@ pub struct Verdict {
     pub note: Option<String>,
     #[serde(skip)]
     pub overdue: bool,
+    /// In TODAY only because of an earlier decision: a day that has passed, or a snooze that
+    /// is over.
+    #[serde(skip)]
+    pub leftover: bool,
 }
 
 impl Verdict {
     /// The note is the whole reason.
     fn new(group: Group, reason: String) -> Self {
-        Self { group, note: Some(reason.clone()), reason, overdue: false }
+        Self { group, note: Some(reason.clone()), reason, overdue: false, leftover: false }
+    }
+
+    fn leftover(reason: String) -> Self {
+        Self { leftover: true, ..Self::new(Group::Today, reason) }
     }
 
     /// The group's name says it all.
     fn plain(group: Group, reason: &str) -> Self {
-        Self { group, reason: reason.into(), note: None, overdue: false }
+        Self { group, reason: reason.into(), note: None, overdue: false, leftover: false }
     }
 
     /// The reason is `prefix`, which repeats the group's name, and then the note.
     fn prefixed(group: Group, prefix: &str, note: String) -> Self {
-        Self { group, reason: format!("{prefix} {note}"), note: Some(note), overdue: false }
+        Self {
+            group,
+            reason: format!("{prefix} {note}"),
+            note: Some(note),
+            overdue: false,
+            leftover: false,
+        }
     }
 }
 
@@ -82,18 +96,15 @@ pub fn classify(item: &Item, now: &ZonedDateTime) -> Verdict {
         return match days_between(day, today) {
             // A change of time zone can put the day in the future.
             ..=0 => Verdict::plain(Group::Today, "planned for today"),
-            1 => Verdict::new(Group::Today, "planned for yesterday".into()),
-            days => Verdict::new(Group::Today, format!("planned {days} days ago")),
+            1 => Verdict::leftover("planned for yesterday".into()),
+            days => Verdict::leftover(format!("planned {days} days ago")),
         };
     }
     if attention.attention_at.is_some_and(|back| back <= today) {
-        return Verdict::new(
-            Group::Today,
-            match &attention.waiting_on {
-                Some(who) => format!("still waiting on {who}"),
-                None => "back from a snooze".into(),
-            },
-        );
+        return Verdict::leftover(match &attention.waiting_on {
+            Some(who) => format!("still waiting on {who}"),
+            None => "back from a snooze".into(),
+        });
     }
     // One day of warning, whatever hides the item.
     if due_in == Some(1) {
@@ -194,6 +205,30 @@ mod tests {
             let verdict = classify(&case.item, &now);
             assert_eq!((verdict.note.as_deref(), verdict.overdue), (note, overdue), "{name}");
         }
+    }
+
+    #[test]
+    fn leftovers_are_in_today_only_because_of_an_earlier_decision() {
+        let now = at("2026-03-10T12:00[America/New_York]");
+        let cases = fixtures::named(&now);
+        let leftover = |name: &str| {
+            let case = cases.iter().find(|case| case.name == name).unwrap();
+            classify(&case.item, &now).leftover
+        };
+        for name in
+            ["planned-yesterday", "planned-days-ago", "waiting-and-back", "due-tomorrow-and-back"]
+        {
+            assert!(leftover(name), "{name}");
+        }
+        for name in ["overdue", "due-today", "planned-today", "snoozed", "started-and-stale"] {
+            assert!(!leftover(name), "{name}");
+        }
+
+        let mut item = blank(&now);
+        item.attention.planned_for = Some("2026-03-08".parse().unwrap());
+        assert!(classify(&item, &now).leftover);
+        item.attention.due = Some("2026-03-10".parse().unwrap());
+        assert!(!classify(&item, &now).leftover);
     }
 
     #[test]

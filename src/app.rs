@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::backup::Backup;
 use crate::dates::When;
+use crate::day::is_leftover;
 use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
 use crate::paths::Paths;
 use crate::store::Store;
@@ -252,6 +253,13 @@ impl App {
     pub fn today(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
         let mut entries = self.list(project)?;
         entries.retain(|entry| entry.group() == Some(Group::Today));
+        Ok(entries)
+    }
+
+    /// The items that `day` asks about, in the shared order.
+    pub fn leftovers(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
+        let mut entries = self.today(project)?;
+        entries.retain(is_leftover);
         Ok(entries)
     }
 
