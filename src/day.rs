@@ -18,11 +18,47 @@ pub fn day(
     project: Option<&Project>,
     style: Style,
 ) -> Result<()> {
-    let leftovers = app.leftovers(project)?;
-    let finished = ask_each(app, input, out, &leftovers, is_leftover, style)?
+    let finished = clear(app, input, out, project, style)?
         && add(app, input, out, project, style)?
         && order(app, input, out, project, style)?;
-    if finished { untriaged(app, out, project) } else { stopped(out) }
+    if finished { finish(app, out, project) } else { stopped(out) }
+}
+
+/// Starts a step. `about` can have several lines, which must fit in a narrow terminal.
+fn heading(
+    out: &mut impl Write,
+    number: usize,
+    name: &str,
+    about: &str,
+    style: Style,
+) -> Result<()> {
+    writeln!(out, "  {}", style.bold(&format!("Step {number} of 3: {name}")))?;
+    for line in about.lines() {
+        writeln!(out, "  {line}")?;
+    }
+    Ok(())
+}
+
+/// Asks what to do with each leftover. Returns false when the user quits.
+fn clear(
+    app: &mut App,
+    input: &mut impl Input,
+    out: &mut impl Write,
+    project: Option<&Project>,
+    style: Style,
+) -> Result<bool> {
+    let leftovers = app.leftovers(project)?;
+    let name = "Clear the leftovers";
+    if leftovers.is_empty() {
+        heading(out, 1, name, &format!("Nothing is left over{}.", print::scope(project)), style)?;
+        write!(out, "\n\n")?;
+        return Ok(true);
+    }
+    let about = "You planned these for an earlier day, or they\n\
+                 are back from a snooze. Press a key for each.";
+    heading(out, 1, name, about, style)?;
+    writeln!(out)?;
+    ask_each(app, input, out, &leftovers, is_leftover, style)
 }
 
 /// Whether an item is in TODAY only because of an earlier decision.
@@ -39,14 +75,22 @@ fn add(
     style: Style,
 ) -> Result<bool> {
     let entries = app.list(project)?;
-    if !entries.iter().any(|entry| entry.group() == Some(Group::Soon)) {
+    let name = "Add tasks to today";
+    let mut soon = entries.iter().filter(|entry| entry.group() == Some(Group::Soon));
+    let Some(first) = soon.next() else {
+        heading(out, 2, name, &format!("Nothing is in SOON{}.", print::scope(project)), style)?;
+        write!(out, "\n\n")?;
         return Ok(true);
-    }
+    };
+    let example: Vec<_> = [first].into_iter().chain(soon.next()).map(short).collect();
+    heading(out, 2, name, "Choose what else to do today.", style)?;
+    writeln!(out)?;
     let shown = |group| matches!(group, Group::Today | Group::Soon);
     print::groups(out, &entries, shown, project, style)?;
-    writeln!(out, "\n\n  Type task numbers to add, or Enter for none.")?;
+    writeln!(out, "\n\n  Type the numbers to add, such as: {}", example.join(" "))?;
+    writeln!(out, "  Press Enter to add none, or q to stop.\n")?;
     let picked = loop {
-        let Some(text) = answer(input, out, "  Add to today: ")? else { return Ok(false) };
+        let Some(text) = answer(input, out, "  Add: ")? else { return Ok(false) };
         match pick(app, &text, project) {
             Ok(picked) => break picked,
             Err(e) => writeln!(out, "  {e:#}")?,
@@ -101,17 +145,30 @@ fn order(
     project: Option<&Project>,
     style: Style,
 ) -> Result<bool> {
+    let mut entries = app.today(project)?;
+    let about = match entries.len() {
+        0 => format!("Nothing is planned for today{}.", print::scope(project)),
+        1 => "There is only one task.".into(),
+        _ => "P1 is what you do first.".into(),
+    };
+    heading(out, 3, "Put today in order", &about, style)?;
+    if entries.is_empty() {
+        return Ok(true);
+    }
+    writeln!(out)?;
+    let mut moved = false;
     loop {
-        let entries = app.today(project)?;
-        if entries.is_empty() {
-            writeln!(out, "  Nothing is planned for today{}.", print::scope(project))?;
-            return Ok(true);
-        }
         print::groups(out, &entries, |_| true, project, style)?;
         if entries.len() == 1 {
             return Ok(true);
         }
-        writeln!(out, "\n\n  Type a move such as 4 p1, or Enter to finish.")?;
+        write!(out, "\n\n")?;
+        if let Some(last) = entries.last().filter(|_| !moved) {
+            let id = short(last);
+            writeln!(out, "  To move a task, type its number and new place.")?;
+            writeln!(out, "  For example, {id} p1 makes task {id} the first.")?;
+        }
+        writeln!(out, "  Press Enter when the order is right.\n")?;
         loop {
             let Some(text) = answer(input, out, "  Move: ")? else { return Ok(false) };
             if text.is_empty() {
@@ -122,8 +179,15 @@ fn order(
                 Err(e) => writeln!(out, "  {e:#}")?,
             }
         }
+        moved = true;
+        entries = app.today(project)?;
         write!(out, "\n\n")?;
     }
+}
+
+/// The number to type for an item.
+fn short(entry: &Entry) -> String {
+    entry.item.item_ref.short()
 }
 
 fn move_item(app: &mut App, text: &str, project: Option<&Project>) -> Result<()> {
@@ -148,8 +212,13 @@ fn answer(input: &mut impl Input, out: &mut impl Write, prompt: &str) -> Result<
     Ok(text.filter(|text| text != "q"))
 }
 
-/// Counts what `donna triage` would ask about.
-fn untriaged(app: &App, out: &mut impl Write, project: Option<&Project>) -> Result<()> {
+/// Says that the day is planned, and counts what `donna triage` would ask about.
+fn finish(app: &App, out: &mut impl Write, project: Option<&Project>) -> Result<()> {
+    match app.today(project)?.len() {
+        0 => {}
+        1 => writeln!(out, "\n  Your day is planned: 1 task.")?,
+        count => writeln!(out, "\n  Your day is planned: {count} tasks.")?,
+    }
     let entries = app.untriaged(project)?;
     let count = |group| entries.iter().filter(|entry| entry.group() == Some(group)).count();
     let counts = [(count(Group::New), "new"), (count(Group::Stale), "stale")];
@@ -157,7 +226,7 @@ fn untriaged(app: &App, out: &mut impl Write, project: Option<&Project>) -> Resu
         counts.iter().filter(|(n, _)| *n > 0).map(|(n, name)| format!("{n} {name}")).collect();
     if !counts.is_empty() {
         let flag = project.map(|project| format!(" -p {project}")).unwrap_or_default();
-        writeln!(out, "\n  {}. To go through them: donna triage{flag}", counts.join(", "))?;
+        writeln!(out, "  {}. To go through them: donna triage{flag}", counts.join(", "))?;
     }
     Ok(())
 }
@@ -212,14 +281,16 @@ mod tests {
         let before = today(&app).len();
         let text =
             run(&mut app, &"t".repeat(leftovers), &[Some("4, 13"), Some("13 p1"), Some("")], None);
-        assert!(text.starts_with(&format!("  1 of {leftovers}\n")), "{text}");
+        assert!(text.contains(&format!("\n\n  Task 1 of {leftovers}\n")), "{text}");
+        assert!(text.contains("such as: 4 21\n"), "{text}");
+        assert_eq!(text.matches("To move a task").count(), 1, "{text}");
         assert!(text.ends_with("new, 2 stale. To go through them: donna triage\n"), "{text}");
         assert_eq!(today(&app)[0], "13");
         assert_eq!(today(&app).len(), before + 2);
 
         // The answers count for the whole day, so nothing is left over now.
         let text = run(&mut app, "", &[Some(""), Some("")], None);
-        assert!(text.starts_with("  TODAY  "), "{text}");
+        assert!(text.contains("  Nothing is left over.\n\n\n  Step 2"), "{text}");
     }
 
     #[test]
@@ -233,10 +304,29 @@ mod tests {
     #[test]
     fn steps_with_nothing_to_do_are_skipped() {
         let (_home, mut app) = empty_app();
-        assert_eq!(run(&mut app, "", &[], None), "  Nothing is planned for today.\n");
+        let nothing_yet = "  Step 1 of 3: Clear the leftovers
+  Nothing is left over.
+
+
+  Step 2 of 3: Add tasks to today
+  Nothing is in SOON.
+
+
+  Step 3 of 3: Put today in order
+";
+        let expected = format!("{nothing_yet}  Nothing is planned for today.\n");
+        assert_eq!(run(&mut app, "", &[], None), expected);
 
         let (_home, mut app) = app_with(&[TODAY]);
-        assert_eq!(run(&mut app, "", &[], None), "  TODAY  1\n\n  1.  P1  task\n");
+        let rest = "  There is only one task.
+
+  TODAY  1
+
+  1.  P1  task
+
+  Your day is planned: 1 task.
+";
+        assert_eq!(run(&mut app, "", &[], None), format!("{nothing_yet}{rest}"));
 
         let (_home, mut app) = app_with(&[TODAY, TODAY]);
         run(&mut app, "", &[Some("2 p1"), Some("")], None);
@@ -246,7 +336,7 @@ mod tests {
         let text = run(&mut app, "", &[Some("")], None);
         assert!(
             text.ends_with(
-                "  Nothing is planned for today.\n\n  1 new. To go through them: donna triage\n"
+                "  Nothing is planned for today.\n  1 new. To go through them: donna triage\n"
             ),
             "{text}"
         );
@@ -288,7 +378,9 @@ mod tests {
         let (_home, mut app) = app_with(&[TODAY, TODAY, LATER]);
         let lines = [Some("2 1"), Some("2"), Some("p1 2"), Some("3 p1"), Some("2 p1"), Some("")];
         let text = run(&mut app, "", &lines, None);
-        for message in ["1: expected a place", "such as 4 p1", "p1 is a place", "not in TODAY"] {
+        for message in
+            ["1: expected a place", "new place, such as", "p1 is a place", "not in TODAY"]
+        {
             assert!(text.contains(message), "{message}: {text}");
         }
         // Only the good move prints the list again.
@@ -308,6 +400,28 @@ mod tests {
         assert!(run(&mut app, "", &[None], None).ends_with(stopped));
         assert!(run(&mut app, "", &[Some("2"), Some("2 p1"), Some("q")], None).ends_with(stopped));
         assert_eq!(today(&app), ["2", "1"]);
+    }
+
+    #[test]
+    fn instructions_fit_in_a_narrow_terminal() {
+        let (_home, mut app) = sandbox();
+        let leftovers = app.leftovers(None).unwrap().len();
+        let text = run(&mut app, &"t".repeat(leftovers), &[Some(""), Some("")], None);
+        for start in [
+            "Step",
+            "You planned",
+            "are back",
+            "Choose",
+            "Type",
+            "Press",
+            "P1 is",
+            "To move",
+            "For",
+        ] {
+            let mut lines = text.lines().filter(|line| line.trim_start().starts_with(start));
+            let line = lines.next().unwrap_or_else(|| panic!("{start}: {text}"));
+            assert!(crate::style::width(line) <= 50, "{line}");
+        }
     }
 
     #[test]

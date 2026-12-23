@@ -48,13 +48,13 @@ Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type 
 
 ## Start the day
 
-`donna day` plans the day in three short steps:
+`donna day` plans the day in three short steps. Each one says what it is for and what to type.
 
 1. **Clear what is left over.** It asks about each task that you planned for an earlier day, and each one that is back from a snooze. The keys are the same as in [triage](#triage). A task that is overdue or due today is not asked about, because it stays in TODAY anyway.
 2. **Add tasks.** It prints TODAY and SOON. Type the numbers of the tasks to add, such as `4 12`, or press Enter for none. The number of any other open task works too.
 3. **Put them in order.** Type moves such as `4 p1`, and press Enter when the order is right.
 
-A step with nothing to do is skipped. Each answer is saved at once, so you can stop at any time with Escape or `q`, and run it again later the same day. `donna day -p relay` plans only one project.
+A step with nothing to do says so and goes on to the next. Each answer is saved at once, so you can stop at any time with Escape or `q`, and run it again later the same day. `donna day -p relay` plans only one project.
 
 `donna day` does not ask about NEW and STALE tasks. It ends with a count of them, and `donna triage` goes through them.
 

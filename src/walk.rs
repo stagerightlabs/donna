@@ -67,7 +67,7 @@ pub fn ask_each(
         if !wanted(&entry) {
             continue;
         }
-        writeln!(out, "  {}\n", style.dim(&format!("{} of {}", i + 1, queue.len())))?;
+        writeln!(out, "  {}\n", style.dim(&format!("Task {} of {}", i + 1, queue.len())))?;
         show(out, entry.clone(), style)?;
         if !ask(app, &entry, input, out, style)? {
             return Ok(false);
@@ -249,7 +249,7 @@ mod tests {
             "not triaged yet",
         ];
         assert_eq!(reasons, expected);
-        assert!(run(&mut app, "d", &[]).starts_with("  1 of 1\n\n  7  g\n"));
+        assert!(run(&mut app, "d", &[]).starts_with("  Task 1 of 1\n\n  7  g\n"));
         assert_eq!(run(&mut app, "", &[]), "  Nothing to triage.\n");
     }
 
