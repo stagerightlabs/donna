@@ -13,7 +13,7 @@ Each item is in the first group that fits. The number with a period, such as `19
 
 | Group | Holds |
 | --- | --- |
-| TODAY | Planned for today, left over from an earlier day, due today, overdue, or back from a snooze |
+| TODAY | Planned for today, left over from a previous day, due today, overdue, or back from a snooze |
 | WAITING | Waiting on a person or event |
 | STALE | Started or marked `soon`, but untouched for 7 days |
 | SOON | Due within 7 days, marked `soon`, or started |
@@ -46,6 +46,18 @@ A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a dat
 
 Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type either form.
 
+## Start the day
+
+`donna day` plans the day in three short steps. Each one says what it is for and what to type.
+
+1. **Clear what is left over.** It asks about each task that you planned for a previous day, and each one that is back from a snooze. The keys are the same as in [triage](#triage). A task that is overdue or due today is not asked about, because it stays in TODAY anyway.
+2. **Add tasks.** It prints TODAY and SOON. Type the numbers of the tasks to add, such as `4 12`, or press Enter for none. The number of any other open task works too.
+3. **Put them in order.** Type moves such as `4 p1`, and press Enter when the order is right.
+
+A step with nothing to do says so and goes on to the next. Each answer is saved at once, so you can stop at any time with Escape or `q`, and run it again later the same day. `donna day -p relay` plans only one project.
+
+`donna day` does not ask about NEW and STALE tasks. It ends with a count of them, and `donna triage` goes through them.
+
 ## Put tasks in order
 
 ```bash
@@ -59,7 +71,7 @@ TODAY is numbered from `P1`. So is the list of one project, `donna list -p relay
 - **Only you change the order.** A new task goes to the bottom. A deadline does not move a task in TODAY, but an overdue one has a red note.
 - **A task keeps its place when it changes group.** Tasks that you put in order in a project arrive in TODAY in that order.
 - **In a project, waiting and snoozed tasks have no number**, because you can't work on them yet. They go back to their old place when they return.
-- **`p1` is a place, not a task.** Only `move` accepts it, because the task in a place changes.
+- **`p1` is a place, not a task.** Only a move accepts it, because the task in a place changes.
 
 `donna -p relay` shows the project's numbers, so some can be missing: P2 may not be planned for today.
 
@@ -74,7 +86,7 @@ donna list -p relay                    # everything open in one project
 donna projects                         # every project with open tasks
 ```
 
-`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today` and `triage`.
+`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `day` and `triage`.
 
 A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
 
@@ -145,7 +157,7 @@ Each popup runs `donna`, then leaves a prompt open for the next command. Escape,
 
 ## Use Donna in a script
 
-Every command except `triage` takes `--json`. With it, Donna never prompts or opens another program.
+Every command except `triage` and `day` takes `--json`. With it, Donna never prompts or opens another program.
 
 ```bash
 donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'

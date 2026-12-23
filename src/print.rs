@@ -350,7 +350,8 @@ mod tests {
         };
         let reason = "the full reason".into();
         let overdue = note.is_some_and(|note| note.starts_with("overdue"));
-        let verdict = Verdict { group, reason, note: note.map(Into::into), overdue };
+        let verdict =
+            Verdict { group, reason, note: note.map(Into::into), overdue, leftover: false };
         Entry { item, verdict: Some(verdict), priority: None }
     }
 

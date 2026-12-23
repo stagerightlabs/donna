@@ -45,21 +45,40 @@ pub fn walk(
         writeln!(out, "  Nothing to triage{}.", print::scope(project))?;
         return Ok(());
     }
+    if !ask_each(app, input, out, &queue, needs_triage, style)? {
+        return stopped(out);
+    }
+    writeln!(out, "  That was the last one.")?;
+    Ok(())
+}
+
+/// Asks about each item of `queue` that is still `wanted`. Returns false when the user quits.
+pub fn ask_each(
+    app: &mut App,
+    input: &mut impl Input,
+    out: &mut impl Write,
+    queue: &[Entry],
+    wanted: fn(&Entry) -> bool,
+    style: Style,
+) -> Result<bool> {
     for (i, queued) in queue.iter().enumerate() {
         // Another process can change the item while an earlier one is on screen.
         let entry = app.show(&queued.item.item_ref)?;
-        if !needs_triage(&entry) {
+        if !wanted(&entry) {
             continue;
         }
-        writeln!(out, "  {}\n", style.dim(&format!("{} of {}", i + 1, queue.len())))?;
+        writeln!(out, "  {}\n", style.dim(&format!("Task {} of {}", i + 1, queue.len())))?;
         show(out, entry.clone(), style)?;
         if !ask(app, &entry, input, out, style)? {
-            writeln!(out, "\n  Stopped. Every answer so far is saved.")?;
-            return Ok(());
+            return Ok(false);
         }
         write!(out, "\n\n")?;
     }
-    writeln!(out, "  That was the last one.")?;
+    Ok(true)
+}
+
+pub fn stopped(out: &mut impl Write) -> Result<()> {
+    writeln!(out, "\n  Stopped. Every answer so far is saved.")?;
     Ok(())
 }
 
@@ -110,6 +129,8 @@ fn ask(
                 ("Snoozed", when.and_then(|when| app.snooze(item_ref, when)))
             }
             Key::Char('w') => {
+                writeln!(out, "  Type the person or event you are waiting for,")?;
+                writeln!(out, "  such as: Sam, or the delivery. Escape goes back.\n")?;
                 let Some(who) = input.line(out, "  Waiting on: ")? else { continue };
                 ("Waiting", app.wait(item_ref, &who))
             }
@@ -152,15 +173,26 @@ fn file(app: &mut App, item_ref: &ItemRef, name: &str) -> Result<Entry> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod script {
+    //! Answers for the tests of everything that asks questions.
+
     use super::*;
-    use crate::fixtures;
     use crate::paths::Paths;
     use std::collections::VecDeque;
 
-    struct Script {
+    pub struct Script {
         keys: VecDeque<char>,
         lines: VecDeque<Option<&'static str>>,
+    }
+
+    impl Script {
+        pub fn new(keys: &str, lines: &[Option<&'static str>]) -> Self {
+            Self { keys: keys.chars().collect(), lines: lines.iter().copied().collect() }
+        }
+
+        pub fn check_finished(&self) {
+            assert!(self.keys.is_empty() && self.lines.is_empty(), "the script did not finish");
+        }
     }
 
     impl Input for Script {
@@ -173,20 +205,27 @@ mod tests {
         }
     }
 
-    /// Answers with `keys` and `lines`, and returns what was printed.
-    fn run(app: &mut App, keys: &str, lines: &[Option<&'static str>]) -> String {
-        let mut script =
-            Script { keys: keys.chars().collect(), lines: lines.iter().copied().collect() };
-        let mut out = Vec::new();
-        walk(app, &mut script, &mut out, None, Style::new(false, None)).unwrap();
-        assert!(script.keys.is_empty() && script.lines.is_empty(), "the script did not finish");
-        String::from_utf8(out).unwrap()
-    }
-
-    fn empty_app() -> (tempfile::TempDir, App) {
+    pub fn empty_app() -> (tempfile::TempDir, App) {
         let home = tempfile::tempdir().unwrap();
         let app = App::open(&Paths::in_home(home.path().into()).unwrap()).unwrap();
         (home, app)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::script::{Script, empty_app};
+    use super::*;
+    use crate::fixtures;
+    use crate::paths::Paths;
+
+    /// Answers with `keys` and `lines`, and returns what was printed.
+    fn run(app: &mut App, keys: &str, lines: &[Option<&'static str>]) -> String {
+        let mut script = Script::new(keys, lines);
+        let mut out = Vec::new();
+        walk(app, &mut script, &mut out, None, Style::new(false, None)).unwrap();
+        script.check_finished();
+        String::from_utf8(out).unwrap()
     }
 
     fn reason(app: &App, id: i64) -> String {
@@ -212,7 +251,7 @@ mod tests {
             "not triaged yet",
         ];
         assert_eq!(reasons, expected);
-        assert!(run(&mut app, "d", &[]).starts_with("  1 of 1\n\n  7  g\n"));
+        assert!(run(&mut app, "d", &[]).starts_with("  Task 1 of 1\n\n  7  g\n"));
         assert_eq!(run(&mut app, "", &[]), "  Nothing to triage.\n");
     }
 
@@ -231,7 +270,7 @@ mod tests {
         app.add("a", None, None, None, None).unwrap();
         let lines = [Some("someday"), Some("today"), None, Some(" "), Some("Sam")];
         let text = run(&mut app, "zzzww", &lines);
-        for message in ["expected today", "after today", "name a person"] {
+        for message in ["expected today", "after today", "such as: Sam", "name a person"] {
             assert!(text.contains(message), "{message}: {text}");
         }
         assert_eq!(reason(&app, 1), "waiting on Sam");

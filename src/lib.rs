@@ -4,6 +4,7 @@ pub mod app;
 pub mod backup;
 pub mod config;
 pub mod dates;
+pub mod day;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 pub mod item;
