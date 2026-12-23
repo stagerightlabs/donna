@@ -55,7 +55,8 @@ fn clear(
         return Ok(true);
     }
     let about = "You planned these for a previous day, or they\n\
-                 are back from a snooze. Press a key for each.";
+                 are back from a snooze or a wait.\n\
+                 Press a key for each.";
     heading(out, 1, name, about, style)?;
     writeln!(out)?;
     ask_each(app, input, out, &leftovers, is_leftover, style)

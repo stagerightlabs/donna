@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod backup;
+pub mod blockers;
 pub mod config;
 pub mod dates;
 pub mod day;

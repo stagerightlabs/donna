@@ -129,8 +129,8 @@ fn ask(
                 ("Snoozed", when.and_then(|when| app.snooze(item_ref, when)))
             }
             Key::Char('w') => {
-                writeln!(out, "  Type the person or event you are waiting for,")?;
-                writeln!(out, "  such as: Sam, or the delivery. Escape goes back.\n")?;
+                writeln!(out, "  Type the person, event or task you are waiting for,")?;
+                writeln!(out, "  such as: Sam, the delivery, or 12. Escape goes back.\n")?;
                 let Some(who) = input.line(out, "  Waiting on: ")? else { continue };
                 ("Waiting", app.wait(item_ref, &who))
             }
@@ -144,7 +144,13 @@ fn ask(
                 }
                 continue;
             }
-            Key::Char('d') => ("Done", app.done(item_ref).map(|(entry, _)| entry)),
+            Key::Char('d') => match app.done(item_ref) {
+                Ok(finished) => {
+                    print::finished(out, &finished, 2, style.indented(2))?;
+                    return Ok(true);
+                }
+                Err(e) => ("Done", Err(e)),
+            },
             Key::Char(' ') => {
                 writeln!(out, "  Skipped")?;
                 return Ok(true);
@@ -156,6 +162,11 @@ fn ask(
             Ok(entry) => {
                 write!(out, "  ")?;
                 print::result(out, result, &entry, style.indented(2))?;
+                if result == "Waiting"
+                    && let Some(warning) = app.wait_warning(&entry.item)?
+                {
+                    writeln!(out, "  Warning: {warning}")?;
+                }
                 return Ok(true);
             }
             // A bad date, or another process finished the item. The user can still skip it.
@@ -253,6 +264,14 @@ mod tests {
         assert_eq!(reasons, expected);
         assert!(run(&mut app, "d", &[]).starts_with("  Task 1 of 1\n\n  7  g\n"));
         assert_eq!(run(&mut app, "", &[]), "  Nothing to triage.\n");
+    }
+
+    #[test]
+    fn a_wait_that_nothing_ends_gives_a_warning() {
+        let (_home, mut app) = empty_app();
+        app.add("a", None, None, None, None).unwrap();
+        let text = run(&mut app, "w", &[Some("ENG-9")]);
+        assert!(text.contains("\n  Warning: no other task links to ENG-9"), "{text}");
     }
 
     #[test]

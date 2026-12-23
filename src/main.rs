@@ -173,10 +173,13 @@ enum Command {
         #[arg(default_value = DEFAULT_SNOOZE)]
         when: When,
     },
-    /// Mark an item as waiting on a person or event
+    /// Mark an item as waiting on a person, an event or another task
+    ///
+    /// When it waits on a task, it comes back to TODAY once that task is done.
     Wait {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
+        /// Such as "Sam", 3, or the row ID that a task links to
         who: String,
     },
     /// Mark an item as in progress, and end a snooze or a wait
@@ -329,6 +332,10 @@ fn run(mut cli: Cli) -> Result<()> {
         Command::Wait { item_ref, who } => {
             let entry = app.wait(&item_ref, &who)?;
             write_result(&mut out, text, "Waiting", &entry)?;
+            if let Some(warning) = app.wait_warning(&entry.item)? {
+                out.flush()?;
+                eprintln!("donna: warning: {warning}");
+            }
         }
         Command::Start { item_ref } => {
             let entry = app.start(&item_ref)?;
@@ -347,9 +354,11 @@ fn run(mut cli: Cli) -> Result<()> {
             }
         }
         Command::Done { item_ref } => {
-            let (entry, changed) = app.done(&item_ref)?;
-            let result = if changed { "Done" } else { "Already done" };
-            write_result(&mut out, text, result, &entry)?;
+            let finished = app.done(&item_ref)?;
+            match text {
+                Some(style) => print::finished(&mut out, &finished, 0, style)?,
+                None => writeln!(out, "{}", json!(finished))?,
+            }
         }
         Command::Export => {
             writeln!(out, "{}", serde_json::to_string_pretty(&app.export()?)?)?;

@@ -13,8 +13,8 @@ Each item is in the first group that fits. The number with a period, such as `19
 
 | Group | Holds |
 | --- | --- |
-| TODAY | Planned for today, left over from a previous day, due today, overdue, or back from a snooze |
-| WAITING | Waiting on a person or event |
+| TODAY | Planned for today, left over from a previous day, due today, overdue, or back from a snooze or a wait |
+| WAITING | Waiting on a person, an event or another task |
 | STALE | Started or marked `soon`, but untouched for 7 days |
 | SOON | Due within 7 days, marked `soon`, or started |
 | NEW | Not triaged yet |
@@ -60,7 +60,7 @@ These work on open tasks only. A new title or link does not count as working on 
 
 `donna day` plans the day in three short steps. Each one says what it is for and what to type.
 
-1. **Clear what is left over.** It asks about each task that you planned for a previous day, and each one that is back from a snooze. The keys are the same as in [triage](#triage). A task that is overdue or due today is not asked about, because it stays in TODAY anyway.
+1. **Clear what is left over.** It asks about each task that you planned for a previous day, and each one that is back from a snooze or a wait. The keys are the same as in [triage](#triage). A task that is overdue or due today is not asked about, because it stays in TODAY anyway.
 2. **Add tasks.** It prints TODAY and SOON. Type the numbers of the tasks to add, such as `4 12`, or press Enter for none. The number of any other open task works too.
 3. **Put them in order.** Type moves such as `4 p1`, and press Enter when the order is right.
 
@@ -114,7 +114,7 @@ Moving a task to a project does not count as working on it. A stale task stays i
 | `s` | It should happen in the next week or so |
 | `l` | It can wait, and you only want it counted |
 | `z` | You don't want to see it until a certain day. Enter alone means 3 days. |
-| `w` | Somebody else has to act first |
+| `w` | Somebody else has to act first, or another task has to be done first |
 | `p` | You want to change its project. The same item then waits for an answer. |
 | `d` | It is finished |
 | Space | You can't decide yet |
@@ -139,10 +139,13 @@ donna done 3
 donna snooze 3           # hide it for 3 days
 donna snooze 3 monday    # hide it until Monday
 donna wait 3 "Sam"       # move it to WAITING
+donna wait 5 3           # hold task 5 until task 3 is done
 ```
 
 - **A deadline beats a snooze or a wait.** The item is in SOON the day before its deadline, and in TODAY from the deadline on.
 - **To follow up on a wait, snooze the item too.** It is hidden until that day, then comes back to TODAY as "still waiting on Sam".
+- **A wait on a task ends when that task is done.** Task 5 comes back to TODAY as "task:3 is done", and `donna done 3` lists what is ready. If you also snoozed task 5, it stays hidden until its day.
+- **A row ID works too.** `donna wait 5 ENG-245` waits for the task that links to that row. If no other task links to it, or several open ones do, nothing can end the wait, and Donna warns you.
 - **Both take an item out of TODAY**, unless it is due today or overdue.
 - **`start`, `--today`, `--soon` and `--later` end a snooze or a wait.**
 
@@ -174,6 +177,8 @@ donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 ```
 
 `donna list --json` includes the later items, but needs `--all` for the snoozed ones. The JSON can still change.
+
+`donna done --json` prints the finished task, and the tasks that it released in `released`.
 
 | Exit code | Means |
 | --- | --- |

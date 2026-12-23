@@ -1,0 +1,149 @@
+//! Finds the task that another task waits on, and whether it is done. The wait itself is plain
+//! text, so this is worked out each time, and nothing is saved when a task is finished.
+
+use crate::item::{Item, ItemRef};
+use crate::print::is_row_id;
+
+/// What a wait needs to know about a task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskState {
+    pub item_ref: ItemRef,
+    pub link: Option<String>,
+    pub waiting_on: Option<String>,
+    pub is_done: bool,
+}
+
+/// Every task, the finished ones too.
+pub struct Blockers(Vec<TaskState>);
+
+impl Blockers {
+    pub fn new(tasks: Vec<TaskState>) -> Self {
+        Self(tasks)
+    }
+
+    pub fn get(&self, item_ref: &ItemRef) -> Option<&TaskState> {
+        self.0.iter().find(|task| task.item_ref == *item_ref)
+    }
+
+    /// The task that `text` names: a ref such as `task:3`, or the row ID that the task links
+    /// to. Returns `None` for a person or event, and for a row ID that several open tasks have.
+    pub fn find(&self, waiting: &ItemRef, text: &str) -> Option<&TaskState> {
+        if text.starts_with("task:") {
+            return self.get(&text.parse().ok()?).filter(|task| task.item_ref != *waiting);
+        }
+        if !is_row_id(text) {
+            return None;
+        }
+        let linked =
+            |task: &&TaskState| task.link.as_deref() == Some(text) && task.item_ref != *waiting;
+        let mut open = self.0.iter().filter(linked).filter(|task| !task.is_done);
+        match (open.next(), open.next()) {
+            (Some(task), None) => Some(task),
+            (Some(_), Some(_)) => None,
+            // The newest one, when the same work was added again.
+            (None, _) => self.0.iter().rfind(linked),
+        }
+    }
+
+    /// The row ID that `text` means, when a task links to it. Capital letters don't matter.
+    pub fn row_id(&self, text: &str) -> Option<String> {
+        let row_id = text.to_uppercase();
+        let is_linked = self.0.iter().any(|task| task.link.as_deref() == Some(&row_id));
+        (is_row_id(&row_id) && is_linked).then_some(row_id)
+    }
+
+    /// Says why a wait on a row ID will never end by itself, or `None` when it can.
+    pub fn warning(&self, item: &Item) -> Option<String> {
+        let row_id = item.attention.waiting_on.as_deref().filter(|text| is_row_id(text))?;
+        if self.find(&item.item_ref, row_id).is_some() {
+            return None;
+        }
+        let is_linked = self.0.iter().any(|task| {
+            !task.is_done && task.item_ref != item.item_ref && task.link.as_deref() == Some(row_id)
+        });
+        Some(if is_linked {
+            let id = item.item_ref.short();
+            format!(
+                "several open tasks link to {row_id}, so none of them ends this wait. \
+                 To choose one, use its number: donna wait {id} <number>"
+            )
+        } else {
+            format!("no other task links to {row_id}, so this wait will not end by itself")
+        })
+    }
+
+    /// Whether the item waits on a task that is done.
+    pub fn has_released(&self, item: &Item) -> bool {
+        let waiting_on = item.attention.waiting_on.as_deref();
+        waiting_on.and_then(|text| self.find(&item.item_ref, text)).is_some_and(|task| task.is_done)
+    }
+
+    /// Whether `task` waits on `target`, directly or through other tasks.
+    pub fn waits_on(&self, task: &TaskState, target: &ItemRef) -> bool {
+        let mut task = task;
+        // The limit ends the walk when a saved chain is already a loop.
+        for _ in 0..self.0.len() {
+            let text = task.waiting_on.as_deref();
+            match text.and_then(|text| self.find(&task.item_ref, text)) {
+                Some(next) if next.item_ref == *target => return true,
+                Some(next) => task = next,
+                None => return false,
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: i64, link: Option<&str>, waiting_on: Option<&str>, is_done: bool) -> TaskState {
+        TaskState {
+            item_ref: ItemRef::Task(id),
+            link: link.map(Into::into),
+            waiting_on: waiting_on.map(Into::into),
+            is_done,
+        }
+    }
+
+    fn found(blockers: &Blockers, text: &str) -> Option<ItemRef> {
+        blockers.find(&ItemRef::Task(1), text).map(|task| task.item_ref.clone())
+    }
+
+    #[test]
+    fn a_blocker_is_a_ref_or_a_linked_row() {
+        let blockers = Blockers::new(vec![
+            task(1, Some("ENG-1"), None, false),
+            task(2, Some("ENG-2"), None, true),
+            task(3, Some("ENG-2"), None, false),
+            task(4, Some("ENG-4"), None, false),
+            task(5, Some("ENG-4"), None, false),
+            task(6, Some("ENG-6"), None, true),
+        ]);
+        assert_eq!(found(&blockers, "task:2"), Some(ItemRef::Task(2)));
+        // An open task counts before a finished one.
+        assert_eq!(found(&blockers, "ENG-2"), Some(ItemRef::Task(3)));
+        assert_eq!(found(&blockers, "ENG-6"), Some(ItemRef::Task(6)));
+        // Itself, two open tasks, no such task, and people or events.
+        for text in ["task:1", "ENG-1", "ENG-4", "ENG-9", "task:9", "3", "Sam", "task: x"] {
+            assert_eq!(found(&blockers, text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_chain_is_followed_and_a_loop_ends() {
+        let blockers = Blockers::new(vec![
+            task(1, None, None, false),
+            task(2, None, Some("task:1"), false),
+            task(3, None, Some("task:2"), false),
+            task(4, None, Some("task:5"), false),
+            task(5, None, Some("task:4"), false),
+        ]);
+        let waits = |from, to| {
+            blockers.waits_on(blockers.get(&ItemRef::Task(from)).unwrap(), &ItemRef::Task(to))
+        };
+        assert!(waits(2, 1) && waits(3, 1));
+        assert!(!waits(1, 3) && !waits(4, 1));
+    }
+}
