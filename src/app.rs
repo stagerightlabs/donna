@@ -31,8 +31,8 @@ pub struct Entry {
 
 impl Entry {
     fn new(item: Item, blockers: &Blockers, now: &ZonedDateTime) -> Self {
-        let released = blockers.has_released(&item);
-        let verdict = item.done_at.is_none().then(|| classify(&item, released, now));
+        let release = blockers.release(&item);
+        let verdict = item.done_at.is_none().then(|| classify(&item, release, now));
         Self { item, verdict, priority: None }
     }
 
@@ -63,6 +63,19 @@ pub struct Finished {
     pub changed: bool,
     /// The items that waited on it.
     pub released: Vec<Entry>,
+}
+
+/// What `delete` did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Deleted {
+    /// The item as it was, with no group.
+    #[serde(flatten)]
+    pub entry: Entry,
+    /// The items that waited on it.
+    pub released: Vec<Entry>,
+    /// One for each wait on its row ID that nothing can end now.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 /// How much open work each project has.
@@ -442,7 +455,7 @@ impl App {
     ) -> Result<Entry> {
         let blockers = self.store.blockers()?;
         self.edit(item_ref, |item, now| {
-            if blockers.has_released(item) {
+            if blockers.release(item).is_some() {
                 item.attention.waiting_on = None;
             }
             item.attention.attention_at =
@@ -478,11 +491,28 @@ impl App {
         Ok(Finished { entry, changed, released })
     }
 
-    /// The open items that wait on a task that is done, snoozed ones too.
+    /// Removes a task for good, finished or not.
+    pub fn delete(&mut self, item_ref: &ItemRef) -> Result<Deleted> {
+        let entry = Entry { verdict: None, ..self.show(item_ref)? };
+        let (before, old) = (self.released()?, self.store.blockers()?);
+        if !self.store.delete_task(item_ref)? {
+            bail!(missing(item_ref));
+        }
+        let mut released = self.released()?;
+        released.retain(|entry| before.iter().all(|old| old.item.item_ref != entry.item.item_ref));
+        let new = self.store.blockers()?;
+        let warnings = self.store.open_tasks()?.into_iter().filter_map(|item| {
+            let warning = new.warning(&item).filter(|_| old.warning(&item).is_none())?;
+            Some(format!("{}: {warning}", item.item_ref))
+        });
+        Ok(Deleted { entry, released, warnings: warnings.collect() })
+    }
+
+    /// The open items whose wait on a task is over, snoozed ones too.
     fn released(&self) -> Result<Vec<Entry>> {
         let blockers = self.store.blockers()?;
         let mut entries = self.in_order(None)?;
-        entries.retain(|entry| blockers.has_released(&entry.item));
+        entries.retain(|entry| blockers.release(&entry.item).is_some());
         Ok(entries)
     }
 

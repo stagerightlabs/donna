@@ -5,8 +5,8 @@ use std::io::{self, Write};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::app::{Entry, Finished, Projects};
-use crate::item::{Place, Progress, Project};
+use crate::app::{Deleted, Entry, Finished, Projects};
+use crate::item::{Item, Place, Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
 
@@ -55,6 +55,54 @@ pub fn finished(
         result(out, "Ready", entry, style)?;
     }
     Ok(())
+}
+
+/// Says what `delete` did, and how to add an open task again.
+pub fn deleted(out: &mut impl Write, deleted: &Deleted, style: Style) -> io::Result<()> {
+    result(out, "Deleted", &deleted.entry, style)?;
+    for entry in &deleted.released {
+        result(out, "Ready", entry, style)?;
+    }
+    let item = &deleted.entry.item;
+    if item.done_at.is_none() {
+        writeln!(out, "To add it again: {}", add_command(item))?;
+    }
+    Ok(())
+}
+
+/// The command that adds the same task. It can't bring back the place, a start, a
+/// snooze or a wait.
+fn add_command(item: &Item) -> String {
+    let attention = &item.attention;
+    let mut command = "donna add".to_owned();
+    if let Some(project) = &attention.project {
+        command += &format!(" -p {project}");
+    }
+    if let Some(due) = attention.due {
+        command += &format!(" --due {due}");
+    }
+    if attention.planned_for.is_some() {
+        command += " --today";
+    }
+    if let Some(urgency) = attention.urgency {
+        command += &format!(" --{}", urgency.as_str());
+    }
+    if let Some(link) = &item.link {
+        command += &format!(" --link={}", quoted(link));
+    }
+    // A title can start with a hyphen, and would look like a flag.
+    let end = if item.title.starts_with('-') { " --" } else { "" };
+    command + end + " " + &quoted(&item.title)
+}
+
+/// Text that a shell reads as one word, unchanged.
+fn quoted(text: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./:".contains(c);
+    if text.chars().all(is_plain) {
+        text.into()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// Prints the groups that `shown` accepts, and then a count of each other group.

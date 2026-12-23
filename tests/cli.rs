@@ -231,6 +231,62 @@ fn a_wait_that_nothing_ends_gives_a_warning() {
     }
 }
 
+#[test]
+fn a_deleted_task_is_gone_and_releases_what_waits_on_it() {
+    let donna = Donna::new();
+    let title = "Buy Sam's paint";
+    donna.json(&["add", title, "--link", "ENG-1", "-p", "home", "--due", "2027-01-08", "--soon"]);
+    for title in ["Paint the gate", "Oil the gate", "Plant the hedge"] {
+        donna.json(&["add", title]);
+    }
+    donna.json(&["wait", "2", "1"]);
+    donna.json(&["wait", "3", "ENG-1"]);
+
+    let (stdout, stderr) = donna.text(&["delete", "1"], 0);
+    let command = r"donna add -p home --due 2027-01-08 --soon --link=ENG-1 'Buy Sam'\''s paint'";
+    let expected = format!(
+        "Deleted 1  home: {title}  ENG-1\n\
+         Ready 2  Paint the gate  → TODAY, task:1 was deleted\n\
+         To add it again: {command}\n"
+    );
+    assert_eq!(stdout, expected);
+    assert!(stderr.starts_with("donna: warning: task:3: no other task links to ENG-1"), "{stderr}");
+    for args in [&["show", "1"], &["delete", "1"], &["done", "1"]] {
+        assert!(donna.text(args, 1).1.contains("task:1 does not exist"), "{args:?}");
+    }
+
+    // The command works in a shell, and the number is not used again.
+    let script = command.replacen("donna", "\"$0\"", 1) + " --json";
+    let program = assert_cmd::cargo::cargo_bin("donna");
+    let mut shell = Command::new("sh");
+    shell.arg("-c").arg(script).arg(program).env("DONNA_HOME", donna.home.path());
+    let output = shell.assert().success().get_output().clone();
+    let added: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!((&added["ref"], &added["title"]), (&"task:5".into(), &title.into()));
+
+    // A finished task can go too.
+    donna.json(&["done", "4"]);
+    let deleted = donna.json(&["delete", "4"]);
+    assert_eq!((&deleted["ref"], &deleted["released"]), (&"task:4".into(), &serde_json::json!([])));
+    assert_eq!(donna.json(&["export"])["tasks"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn an_import_does_not_reuse_the_number_of_a_deleted_task() {
+    let old = Donna::new();
+    old.json(&["add", "Paint the gate"]);
+    old.json(&["add", "Buy paint"]);
+    old.json(&["wait", "1", "2"]);
+    old.json(&["delete", "2"]);
+    let backup = old.text(&["export"], 0).0;
+
+    let new = Donna::new();
+    std::fs::write(new.home.path().join("backup.json"), backup).unwrap();
+    new.json(&["import", "backup.json"]);
+    assert_eq!(new.json(&["show", "1"])["reason"], "task:2 was deleted");
+    assert_eq!(new.json(&["add", "Something else"])["ref"], "task:3");
+}
+
 fn set_attention(donna: &Donna, assignment: &str) {
     let database = rusqlite::Connection::open(donna.home.path().join("donna.db")).unwrap();
     database.execute(&format!("UPDATE attention SET {assignment}"), []).unwrap();

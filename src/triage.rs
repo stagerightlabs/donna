@@ -4,6 +4,7 @@ use jiff::civil::Date;
 use jiff::{Unit, ZonedDateTime};
 use serde::Serialize;
 
+use crate::blockers::Release;
 use crate::item::{Item, Progress, Urgency};
 
 /// An item untouched for this many days is stale.
@@ -82,8 +83,8 @@ impl Verdict {
 }
 
 /// The first rule that matches wins. Days are calendar days in the time zone of `now`.
-/// `released` means that the item waits on a task that is done.
-pub fn classify(item: &Item, released: bool, now: &ZonedDateTime) -> Verdict {
+/// `release` says how a wait on another task ended, if it did.
+pub fn classify(item: &Item, release: Option<Release>, now: &ZonedDateTime) -> Verdict {
     let today = now.date();
     let attention = &item.attention;
     let due_in = attention.due.map(|due| days_between(today, due));
@@ -101,10 +102,13 @@ pub fn classify(item: &Item, released: bool, now: &ZonedDateTime) -> Verdict {
             days => Verdict::leftover(format!("planned {days} days ago")),
         };
     }
-    // A snooze hides an item until its day, even when what it waits on is done.
+    // A snooze hides an item until its day, even when its wait is over.
     let is_snoozed = attention.attention_at.is_some_and(|back| back > today);
-    if let Some(blocker) = attention.waiting_on.as_ref().filter(|_| released && !is_snoozed) {
-        return Verdict::leftover(format!("{blocker} is done"));
+    if let (Some(blocker), Some(release), false) = (&attention.waiting_on, release, is_snoozed) {
+        return Verdict::leftover(match release {
+            Release::Done => format!("{blocker} is done"),
+            Release::Deleted => format!("{blocker} was deleted"),
+        });
     }
     if attention.attention_at.is_some_and(|back| back <= today) {
         return Verdict::leftover(match &attention.waiting_on {
@@ -185,7 +189,7 @@ mod tests {
         let now = at("2026-03-10T12:00[America/New_York]");
         for case in fixtures::named(&now) {
             let Some((group, reason)) = case.expected else { continue };
-            let verdict = classify(&case.item, false, &now);
+            let verdict = classify(&case.item, None, &now);
             assert_eq!((verdict.group, &*verdict.reason), (group, reason), "{}", case.name);
         }
     }
@@ -208,7 +212,7 @@ mod tests {
             ("later", None, false),
         ] {
             let case = cases.iter().find(|case| case.name == name).unwrap();
-            let verdict = classify(&case.item, false, &now);
+            let verdict = classify(&case.item, None, &now);
             assert_eq!((verdict.note.as_deref(), verdict.overdue), (note, overdue), "{name}");
         }
     }
@@ -219,7 +223,7 @@ mod tests {
         let cases = fixtures::named(&now);
         let leftover = |name: &str| {
             let case = cases.iter().find(|case| case.name == name).unwrap();
-            classify(&case.item, false, &now).leftover
+            classify(&case.item, None, &now).leftover
         };
         for name in
             ["planned-yesterday", "planned-days-ago", "waiting-and-back", "due-tomorrow-and-back"]
@@ -232,9 +236,9 @@ mod tests {
 
         let mut item = blank(&now);
         item.attention.planned_for = Some("2026-03-08".parse().unwrap());
-        assert!(classify(&item, false, &now).leftover);
+        assert!(classify(&item, None, &now).leftover);
         item.attention.due = Some("2026-03-10".parse().unwrap());
-        assert!(!classify(&item, false, &now).leftover);
+        assert!(!classify(&item, None, &now).leftover);
     }
 
     #[test]
@@ -243,25 +247,25 @@ mod tests {
         let day = |text: &str| Some(text.parse().unwrap());
         let mut item = blank(&now);
         item.attention.waiting_on = Some("task:3".into());
-        assert_eq!(classify(&item, false, &now).reason, "waiting on task:3");
-        let verdict = classify(&item, true, &now);
+        assert_eq!(classify(&item, None, &now).reason, "waiting on task:3");
+        let verdict = classify(&item, Some(Release::Done), &now);
         assert_eq!((verdict.group, &*verdict.reason), (Group::Today, "task:3 is done"));
         assert!(verdict.leftover);
 
         item.attention.attention_at = day("2026-03-12");
-        assert_eq!(classify(&item, true, &now).group, Group::Snoozed);
+        assert_eq!(classify(&item, Some(Release::Done), &now).group, Group::Snoozed);
         item.attention.attention_at = day("2026-03-10");
-        assert_eq!(classify(&item, true, &now).reason, "task:3 is done");
+        assert_eq!(classify(&item, Some(Release::Done), &now).reason, "task:3 is done");
         item.attention.due = day("2026-03-11");
-        assert_eq!(classify(&item, true, &now).reason, "task:3 is done");
+        assert_eq!(classify(&item, Some(Release::Done), &now).reason, "task:3 is done");
         item.attention.due = day("2026-03-10");
-        assert_eq!(classify(&item, true, &now).reason, "due today");
+        assert_eq!(classify(&item, Some(Release::Done), &now).reason, "due today");
     }
 
     #[test]
     fn json_has_only_the_group_and_reason() {
         let now = at("2026-03-10T12:00[America/New_York]");
-        let json = serde_json::to_value(classify(&blank(&now), false, &now)).unwrap();
+        let json = serde_json::to_value(classify(&blank(&now), None, &now)).unwrap();
         assert_eq!(json, serde_json::json!({ "group": "new", "reason": "not triaged yet" }));
     }
 
@@ -270,7 +274,7 @@ mod tests {
         let now = at("2026-03-10T12:00[America/New_York]");
         let mut item = blank(&now);
         item.attention.planned_for = Some("2026-03-11".parse().unwrap());
-        assert_eq!(classify(&item, false, &now).reason, "planned for today");
+        assert_eq!(classify(&item, None, &now).reason, "planned for today");
     }
 
     #[test]
@@ -278,7 +282,7 @@ mod tests {
         let now = at("2026-03-10T12:00[America/New_York]");
         let mut item = blank(&now);
         item.progress = Progress::InQa;
-        assert_eq!(classify(&item, false, &now).group, Group::Waiting);
+        assert_eq!(classify(&item, None, &now).group, Group::Waiting);
     }
 
     #[test]
@@ -289,18 +293,18 @@ mod tests {
 
         let mut due = blank(&before);
         due.attention.due = Some("2026-03-12".parse().unwrap());
-        assert_eq!(classify(&due, false, &before).reason, "due in 2 days");
-        assert_eq!(classify(&due, false, &after).reason, "due tomorrow");
+        assert_eq!(classify(&due, None, &before).reason, "due in 2 days");
+        assert_eq!(classify(&due, None, &after).reason, "due tomorrow");
 
         let mut snoozed = blank(&before);
         snoozed.attention.attention_at = Some("2026-03-11".parse().unwrap());
-        assert_eq!(classify(&snoozed, false, &before).group, Group::Snoozed);
-        assert_eq!(classify(&snoozed, false, &after).group, Group::Today);
+        assert_eq!(classify(&snoozed, None, &before).group, Group::Snoozed);
+        assert_eq!(classify(&snoozed, None, &after).group, Group::Today);
 
         let mut started = blank(&before);
         started.progress = Progress::InProgress;
         started.attention.last_touched = at("2026-03-04T23:30[America/New_York]").timestamp();
-        assert_eq!(classify(&started, false, &before).group, Group::Soon);
-        assert_eq!(classify(&started, false, &after).group, Group::Stale);
+        assert_eq!(classify(&started, None, &before).group, Group::Soon);
+        assert_eq!(classify(&started, None, &after).group, Group::Stale);
     }
 }
