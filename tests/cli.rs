@@ -198,6 +198,65 @@ fn a_finished_task_releases_what_waits_on_it() {
 }
 
 #[test]
+fn a_reopened_task_continues_where_it_was() {
+    let donna = Donna::new();
+    let today = donna.json(&["add", "Paint the gate", "--today", "-p", "garden"]);
+    donna.json(&["add", "Hang the sign", "--today"]);
+    donna.json(&["add", "Oil the gate", "--soon"]);
+    donna.json(&["add", "Lock the gate", "--soon"]);
+    donna.json(&["start", "1"]);
+    donna.json(&["wait", "3", "1"]);
+    donna.json(&["wait", "4", "1"]);
+    donna.json(&["done", "1"]);
+    // This answers the end of the wait, so task 4 must not wait again.
+    donna.json(&["start", "4"]);
+    let error = donna.text(&["start", "1"], 1).1;
+    assert!(error.contains("already done. To bring it back: donna reopen 1"), "{error}");
+
+    let text = donna.text(&["reopen", "1"], 0).0;
+    let expected = "Reopened 1  garden: Paint the gate  → TODAY\n\
+                    Waiting 3  Oil the gate  → WAITING, task:1\n";
+    assert_eq!(text, expected);
+    let shown = donna.json(&["show", "1"]);
+    assert_eq!(shown["done_at"], Value::Null);
+    assert_eq!(shown["progress"], "in_progress");
+    assert_eq!(shown["planned_for"], today["planned_for"]);
+    assert_eq!(order(&donna, &["today"]), ["2:P1", "1:P2"]);
+    assert!(donna.json(&["history"])["items"].as_array().unwrap().is_empty());
+    assert_eq!(donna.json(&["show", "4"])["waiting_on"], Value::Null);
+
+    // Again changes nothing.
+    donna.json(&["rank", "1", "p1"]);
+    let text = donna.text(&["reopen", "1"], 0).0;
+    assert_eq!(text, "Already open 1  garden: Paint the gate  → TODAY\n");
+    assert_eq!(order(&donna, &["today"]), ["1:P1", "2:P2"]);
+
+    let released = donna.json(&["done", "1"])["released"].clone();
+    assert_eq!(released.as_array().unwrap().len(), 1);
+    assert_eq!(donna.json(&["reopen", "1"])["held"][0]["ref"], "task:3");
+}
+
+#[test]
+fn reopening_keeps_a_wait_and_does_not_make_a_task_stale() {
+    let donna = Donna::new();
+    donna.json(&["add", "Call the printer", "--soon"]);
+    donna.json(&["done", "1"]);
+    set_attention(&donna, "last_touched = '2026-01-01T12:00:00Z'");
+    donna.json(&["reopen", "1"]);
+    check(&donna, &["show", "1"], "soon", "marked soon");
+
+    donna.json(&["wait", "1", "Sam"]);
+    donna.json(&["done", "1"]);
+    donna.json(&["reopen", "1"]);
+    check(&donna, &["show", "1"], "waiting", "waiting on Sam");
+
+    donna.json(&["delete", "1"]);
+    for id in ["1", "9"] {
+        assert!(donna.text(&["reopen", id], 1).1.contains("does not exist"));
+    }
+}
+
+#[test]
 fn a_wait_that_nothing_ends_gives_a_warning() {
     let donna = Donna::new();
     for (title, link) in [("a", "ENG-1"), ("b", "ENG-2"), ("c", "ENG-2"), ("d", "ENG-4")] {

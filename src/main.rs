@@ -216,6 +216,12 @@ enum Command {
         #[arg(value_name = "TASK")]
         item_ref: ItemRef,
     },
+    /// Bring back a finished task, such as one marked done by mistake
+    Reopen {
+        /// The number at the start of a row, such as 3
+        #[arg(value_name = "TASK")]
+        item_ref: ItemRef,
+    },
     /// Remove a task for good, without asking (for finished work, use `done`)
     Delete {
         /// The number at the start of a row, such as 3
@@ -235,7 +241,7 @@ enum Command {
 const COMMAND_GROUPS: [(&str, &[&str]); 5] = [
     ("See", &["list", "show", "history", "projects"]),
     ("Decide", &["plan", "triage", "today", "soon", "later", "snooze", "wait"]),
-    ("Work", &["start", "done", "rank"]),
+    ("Work", &["start", "done", "reopen", "rank"]),
     ("Change", &["add", "edit", "delete"]),
     ("Data", &["export", "import"]),
 ];
@@ -413,6 +419,13 @@ fn run(mut cli: Cli) -> Result<()> {
             match text {
                 Some(style) => print::finished(&mut out, &finished, 0, style)?,
                 None => writeln!(out, "{}", json!(finished))?,
+            }
+        }
+        Command::Reopen { item_ref } => {
+            let reopened = app.reopen(&item_ref)?;
+            match text {
+                Some(style) => print::reopened(&mut out, &reopened, style)?,
+                None => writeln!(out, "{}", json!(reopened))?,
             }
         }
         Command::Delete { item_ref } => {
