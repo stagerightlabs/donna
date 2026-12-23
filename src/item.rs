@@ -45,7 +45,7 @@ impl FromStr for ItemRef {
         let digits = text.strip_prefix("task:").unwrap_or(text);
         match digits.parse::<i64>() {
             Ok(id) if id > 0 && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(Self::Task(id)),
-            _ => Err("expected a ref such as task:12".into()),
+            _ => Err("expected a task number, such as 12".into()),
         }
     }
 }

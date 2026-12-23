@@ -55,7 +55,7 @@ A link is a row ID, a file, a folder or a URL. The path of a file or folder that
 
 A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a date such as `2027-01-31`. A weekday is always after today, so `friday` on a Friday is a week away.
 
-Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type either form.
+Every task has a number, such as `3`, at the start of its row. That is what you type in other commands. `--json` prints it as `task:3`, and you can type that form too.
 
 ## Correct a task
 

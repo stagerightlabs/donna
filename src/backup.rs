@@ -216,7 +216,7 @@ impl Backup {
         for task in &self.tasks {
             let item_ref = ItemRef::Task(task.id);
             if task.id <= 0 {
-                bail!("{item_ref} is not a valid ref");
+                bail!("{item_ref} is not a valid task number");
             }
             if !is_clean_line(&task.title) {
                 bail!("the title of {item_ref} is not one line of text");
@@ -343,7 +343,7 @@ mod tests {
             v[list].as_array_mut().unwrap().push(first);
         };
         let cases = [
-            (error(|v| v["tasks"][0]["id"] = json!(0)), "task:0 is not a valid ref"),
+            (error(|v| v["tasks"][0]["id"] = json!(0)), "task:0 is not a valid task number"),
             (error(|v| v["tasks"][0]["title"] = json!("")), "the title of task:1 "),
             (error(|v| v["tasks"][0]["title"] = json!("a\nb")), "the title of task:1 "),
             (error(|v| v["tasks"][0]["link"] = json!("a\u{1b}")), "the link of task:1 "),
