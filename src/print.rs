@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::app::Entry;
-use crate::item::Progress;
+use crate::item::{Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
 
@@ -29,7 +29,7 @@ pub fn result(out: &mut impl Write, result: &str, entry: &Entry, style: Style) -
     };
     let arrow = if group.is_empty() { "" } else { "  → " };
     let note = note.map(|note| format!(", {note}")).unwrap_or_default();
-    let title = Title::new(entry);
+    let title = Title::new(entry, true);
     let room = style.width.map(|columns| {
         let taken = width(&start) + width(arrow) + width(group) + width(&note);
         columns.saturating_sub(taken).max(MIN_TITLE_WIDTH)
@@ -39,16 +39,21 @@ pub fn result(out: &mut impl Write, result: &str, entry: &Entry, style: Style) -
 }
 
 /// Prints the groups that `shown` accepts, and then a count of each other group.
-/// Expects the entries in group order.
+/// Expects the entries in group order. When they are all from one project, `project` names it
+/// once, above the groups.
 pub fn groups(
     out: &mut impl Write,
     entries: &[Entry],
     shown: impl Fn(Group) -> bool,
+    project: Option<&Project>,
     style: Style,
 ) -> io::Result<()> {
     let is_shown = |entry: &Entry| entry.group().is_some_and(&shown);
     let rows: Vec<_> = entries.iter().filter(|entry| is_shown(entry)).collect();
-    let columns = Columns::new(&rows, style.width);
+    let columns = Columns::new(&rows, project.is_none(), style.width);
+    if let Some(project) = project.filter(|_| !rows.is_empty()) {
+        writeln!(out, "  {}{project}\n", style.dim("Project  "))?;
+    }
     let mut first = true;
     let mut counts = Vec::new();
     for entries in entries.chunk_by(|a, b| a.group() == b.group()) {
@@ -87,14 +92,16 @@ struct Columns {
     note: usize,
     /// The room after the ref, or `None` when nothing should be cut.
     room: Option<usize>,
+    with_project: bool,
 }
 
 impl Columns {
-    fn new(rows: &[&Entry], line: Option<usize>) -> Self {
+    fn new(rows: &[&Entry], with_project: bool, line: Option<usize>) -> Self {
         let item_ref =
             rows.iter().map(|entry| width(&entry.item.item_ref.short())).max().unwrap_or(0);
         // A title with no note beside it can use the whole line, so it does not count here.
-        let noted = rows.iter().filter_map(|entry| Some((Title::new(entry), note(entry)?)));
+        let noted =
+            rows.iter().filter_map(|entry| Some((Title::new(entry, with_project), note(entry)?)));
         let (mut title, mut note) = noted.fold((0, 0), |(title, note), (this_title, this_note)| {
             (title.max(this_title.width()), note.max(width(this_note)))
         });
@@ -109,13 +116,13 @@ impl Columns {
             }
             Some(_) => {}
         }
-        Self { item_ref, title, note, room }
+        Self { item_ref, title, note, room, with_project }
     }
 
     fn row(&self, out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<()> {
         let item_ref = format!("{:>1$}", entry.item.item_ref.short(), self.item_ref);
         write!(out, "{:INDENT$}{}{:GAP$}", "", style.dim(&item_ref), "")?;
-        let title = Title::new(entry);
+        let title = Title::new(entry, self.with_project);
         let Some(note) = note(entry) else {
             return writeln!(out, "{}", title.cut(self.room).styled(style));
         };
@@ -128,24 +135,33 @@ impl Columns {
     }
 }
 
+/// Names the project at the end of a sentence, such as "Nothing is open in relay."
+pub fn scope(project: Option<&Project>) -> String {
+    project.map(|project| format!(" in {project}")).unwrap_or_default()
+}
+
 fn note(entry: &Entry) -> Option<&str> {
     entry.verdict.as_ref()?.note.as_deref()
 }
 
-/// A title, and a mark that says the item has a link.
+/// A title with its project, and a mark that says the item has a link.
 struct Title {
+    /// Starts with the project, which is `prefix` bytes long.
     text: String,
+    prefix: usize,
     mark: String,
 }
 
 impl Title {
-    fn new(entry: &Entry) -> Self {
+    fn new(entry: &Entry, with_project: bool) -> Self {
+        let project = entry.item.attention.project.as_ref().filter(|_| with_project);
+        let project = project.map(|project| format!("{project}: ")).unwrap_or_default();
         let mark = match entry.item.link.as_deref() {
             Some(link) if is_row_id(link) => format!("  {link}"),
             Some(_) => " ↗".into(),
             None => String::new(),
         };
-        Self { text: entry.item.title.clone(), mark }
+        Self { text: format!("{project}{}", entry.item.title), prefix: project.len(), mark }
     }
 
     fn width(&self) -> usize {
@@ -161,7 +177,9 @@ impl Title {
     }
 
     fn styled(&self, style: Style) -> String {
-        format!("{}{}", self.text, style.dim(&self.mark))
+        // A narrow terminal can cut the project too.
+        let (project, title) = self.text.split_at_checked(self.prefix).unwrap_or((&self.text, ""));
+        format!("{}{title}{}", style.dim(project), style.dim(&self.mark))
     }
 }
 
@@ -182,6 +200,9 @@ pub fn details(out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<
     writeln!(out, "  {}  {}\n", style.dim(&item.item_ref.short()), style.bold(&item.title))?;
     let mut field =
         |label: &str, value: &str| writeln!(out, "  {}{value}", style.dim(&format!("{label:<9}")));
+    if let Some(project) = &attention.project {
+        field("Project", &project.to_string())?;
+    }
     if let Some(link) = &item.link {
         field("Link", link)?;
     }
@@ -256,7 +277,7 @@ mod tests {
     fn open_groups(entries: &[Entry], style: Style) -> String {
         let mut out = Vec::new();
         let shown = |group| !matches!(group, Group::Later | Group::Snoozed);
-        groups(&mut out, entries, shown, style).unwrap();
+        groups(&mut out, entries, shown, None, style).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -333,6 +354,29 @@ mod tests {
         assert!(width(print(&sample[2], Some(60)).trim_end()) <= 60);
         sample[3].verdict = None;
         assert_eq!(print(&sample[3], None), "Set 4  Build a kite\n");
+    }
+
+    #[test]
+    fn a_project_is_part_of_the_title_unless_the_list_has_only_one() {
+        let mut entries = sample();
+        let project: Project = "garden-and-orchard".parse().unwrap();
+        entries[0].item.attention.project = Some(project.clone());
+        let text = open_groups(&entries, Style::new(false, None));
+        assert!(text.contains("     1   garden-and-orchard: Return the books ↗   "), "{text}");
+        for columns in [40, 50, 80] {
+            for line in open_groups(&entries, Style::new(false, Some(columns))).lines() {
+                assert!(width(line) <= columns, "{columns}: {line}");
+            }
+        }
+        let text = open_groups(&entries, Style::new(true, Some(80)));
+        assert!(text.contains("\x1b[2mgarden-and-orchard: \x1b[0mReturn"), "{text}");
+
+        let mut out = Vec::new();
+        let plain = Style::new(false, None);
+        groups(&mut out, &entries[..1], |_| true, Some(&project), plain).unwrap();
+        let expected = "  Project  garden-and-orchard\n\n  TODAY  1\n\n    \
+                        1   Return the books ↗   overdue by 3 days\n";
+        assert_eq!(String::from_utf8(out).unwrap(), expected);
     }
 
     #[test]

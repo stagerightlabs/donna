@@ -10,7 +10,7 @@ use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::backup::{AttentionRecord, Backup, TaskRecord};
-use crate::item::{Attention, Item, ItemRef, Progress, Urgency};
+use crate::item::{Attention, Item, ItemRef, Progress, Project, Urgency};
 
 /// Migration N takes the database from version N to N + 1. Only add to the end.
 const MIGRATIONS: &[&str] = &[
@@ -53,11 +53,14 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE attention;
     ALTER TABLE new_attention RENAME TO attention;
 ",
+    "
+    ALTER TABLE attention ADD COLUMN project TEXT;
+",
 ];
 
 const SELECT_TASK: &str = "
     SELECT t.id, t.title, t.link, t.created_at, t.done_at, t.in_progress,
-           a.due, a.planned_for, a.attention_at, a.urgency, a.waiting_on, a.last_touched
+           a.due, a.planned_for, a.attention_at, a.urgency, a.waiting_on, a.project, a.last_touched
     FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -153,6 +156,17 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// The names of the projects, in order. Finished tasks count only when `all` is set.
+    pub fn projects(&self, all: bool) -> Result<Vec<Project>> {
+        let mut query = self.conn.prepare(
+            "SELECT DISTINCT a.project FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id
+             WHERE a.project IS NOT NULL AND (?1 OR t.done_at IS NULL) ORDER BY a.project",
+        )?;
+        let projects =
+            query.query_map([all], |row| parse(row, 0, str::parse))?.collect::<Result<_, _>>()?;
+        Ok(projects)
+    }
+
     /// Every task and attention record, as they are at one moment.
     pub fn export(&self) -> Result<(Vec<TaskRecord>, Vec<AttentionRecord>)> {
         let tx = self.conn.unchecked_transaction()?;
@@ -174,7 +188,8 @@ impl Store {
         // The length puts task:2 before task:10.
         let attention = tx
             .prepare(
-                "SELECT ref, due, planned_for, attention_at, urgency, waiting_on, last_touched
+                "SELECT ref, due, planned_for, attention_at, urgency, waiting_on, project,
+                        last_touched
                  FROM attention ORDER BY length(ref), ref",
             )?
             .query_map([], |row| {
@@ -263,8 +278,8 @@ fn version(conn: &Connection) -> Result<usize> {
 
 fn save_attention(conn: &Connection, item_ref: &ItemRef, attention: &Attention) -> Result<()> {
     conn.execute(
-        "REPLACE INTO attention (ref, due, planned_for, attention_at, urgency, waiting_on, last_touched)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "REPLACE INTO attention (ref, due, planned_for, attention_at, urgency, waiting_on, project, last_touched)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             item_ref.to_string(),
             attention.due.map(|date| date.to_string()),
@@ -272,6 +287,7 @@ fn save_attention(conn: &Connection, item_ref: &ItemRef, attention: &Attention) 
             attention.attention_at.map(|date| date.to_string()),
             attention.urgency.map(Urgency::as_str),
             attention.waiting_on,
+            attention.project.as_ref().map(|project| project.to_string()),
             attention.last_touched.to_string(),
         ],
     )?;
@@ -304,7 +320,8 @@ fn read_attention(row: &Row, first: usize) -> rusqlite::Result<Attention> {
         attention_at: parse_optional(row, first + 2, str::parse)?,
         urgency: parse_optional(row, first + 3, |text| Urgency::from_str(text, false))?,
         waiting_on: row.get(first + 4)?,
-        last_touched: parse(row, first + 5, str::parse)?,
+        project: parse_optional(row, first + 5, str::parse)?,
+        last_touched: parse(row, first + 6, str::parse)?,
     })
 }
 
@@ -377,6 +394,7 @@ mod tests {
             attention_at: Some("2026-01-20".parse().unwrap()),
             urgency: Some(Urgency::Soon),
             waiting_on: Some("Sam".into()),
+            project: Some("home".parse().unwrap()),
             last_touched: at("2026-01-03T00:00:00Z"),
         };
         let updated = store.update_task(&added.item_ref, |item| {
@@ -444,6 +462,7 @@ mod tests {
             attention_at: Some("2026-01-20".parse().unwrap()),
             urgency: None,
             waiting_on: Some("Sam".into()),
+            project: None,
             last_touched: touched,
         };
         assert_eq!((&items[0].attention, items[0].progress), (&expected, Progress::InProgress));
@@ -481,7 +500,7 @@ mod tests {
     fn an_import_needs_an_empty_database_and_saves_all_or_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("donna.db")).unwrap();
-        let mut backup = Backup::parse(include_str!("../tests/data/export-v1.json")).unwrap();
+        let mut backup = Backup::parse(include_str!("../tests/data/export-v2.json")).unwrap();
 
         // `parse` refuses this one, so it fails here only on the last task.
         let good = backup.clone();

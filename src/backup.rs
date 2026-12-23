@@ -1,7 +1,8 @@
 //! The file that `export` writes and `import` reads.
 //!
 //! These types are separate from `Item`, so a change to the `--json` output can't break old
-//! backups. Any change to the fields needs a new `FORMAT`, and a conversion from the one before.
+//! backups. When a release changes the fields, it raises `FORMAT` once, keeps the old types, and
+//! converts each format to the next one.
 
 use std::collections::HashSet;
 
@@ -11,19 +12,19 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::app::one_line;
-use crate::item::{Attention, ItemRef, Urgency};
+use crate::item::{Attention, ItemRef, Project, Urgency};
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Backup {
+pub struct Backup<A = AttentionRecord> {
     format: u32,
     /// Says which release wrote the file. Import ignores the value.
     donna_version: String,
     exported_at: Timestamp,
     pub tasks: Vec<TaskRecord>,
-    pub attention: Vec<AttentionRecord>,
+    pub attention: Vec<A>,
 }
 
 // Serde reads a missing `Option` as `None`. With `deserialize_with`, it is an error:
@@ -57,15 +58,77 @@ pub struct AttentionRecord {
     pub urgency: Option<Urgency>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub waiting_on: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub project: Option<Project>,
     pub last_touched: Timestamp,
+}
+
+/// Format 1 had no projects.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttentionRecordV1 {
+    #[serde(rename = "ref")]
+    item_ref: ItemRef,
+    #[serde(deserialize_with = "Option::deserialize")]
+    due: Option<Date>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    planned_for: Option<Date>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    attention_at: Option<Date>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    urgency: Option<Urgency>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    waiting_on: Option<String>,
+    last_touched: Timestamp,
+}
+
+impl From<AttentionRecordV1> for AttentionRecord {
+    fn from(old: AttentionRecordV1) -> Self {
+        let AttentionRecordV1 {
+            item_ref,
+            due,
+            planned_for,
+            attention_at,
+            urgency,
+            waiting_on,
+            last_touched,
+        } = old;
+        let project = None;
+        Self {
+            item_ref,
+            due,
+            planned_for,
+            attention_at,
+            urgency,
+            waiting_on,
+            project,
+            last_touched,
+        }
+    }
 }
 
 impl AttentionRecord {
     pub fn new(item_ref: ItemRef, attention: Attention) -> Self {
         // Naming every field makes a new one a compile error here.
-        let Attention { due, planned_for, attention_at, urgency, waiting_on, last_touched } =
-            attention;
-        Self { item_ref, due, planned_for, attention_at, urgency, waiting_on, last_touched }
+        let Attention {
+            due,
+            planned_for,
+            attention_at,
+            urgency,
+            waiting_on,
+            project,
+            last_touched,
+        } = attention;
+        Self {
+            item_ref,
+            due,
+            planned_for,
+            attention_at,
+            urgency,
+            waiting_on,
+            project,
+            last_touched,
+        }
     }
 
     pub fn attention(&self) -> Attention {
@@ -75,6 +138,7 @@ impl AttentionRecord {
             attention_at: self.attention_at,
             urgency: self.urgency,
             waiting_on: self.waiting_on.clone(),
+            project: self.project.clone(),
             last_touched: self.last_touched,
         }
     }
@@ -98,15 +162,26 @@ impl Backup {
         }
         // Read the format by itself, or a newer file would fail on its first new field.
         let header: Header = serde_json::from_str(text).context("not a complete Donna export")?;
-        match header.format {
-            FORMAT => {}
+        const DAMAGED: &str = "the export is damaged";
+        let backup: Self = match header.format {
+            1 => {
+                let old: Backup<AttentionRecordV1> = serde_json::from_str(text).context(DAMAGED)?;
+                let attention = old.attention.into_iter().map(Into::into).collect();
+                Self {
+                    format: FORMAT,
+                    donna_version: old.donna_version,
+                    exported_at: old.exported_at,
+                    tasks: old.tasks,
+                    attention,
+                }
+            }
+            FORMAT => serde_json::from_str(text).context(DAMAGED)?,
             newer if newer > FORMAT => {
                 bail!("the export is from a newer Donna (format {newer}, this one knows {FORMAT})")
             }
             unknown => bail!("the export has an unknown format: {unknown}"),
-        }
-        let backup: Self = serde_json::from_str(text).context("the export is damaged")?;
-        backup.check().context("the export is damaged")?;
+        };
+        backup.check().context(DAMAGED)?;
         Ok(backup)
     }
 
@@ -159,7 +234,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn sample() -> Value {
-        serde_json::from_str(include_str!("../tests/data/export-v1.json")).unwrap()
+        serde_json::from_str(include_str!("../tests/data/export-v2.json")).unwrap()
     }
 
     /// The error after `change` damages a good export.
@@ -182,6 +257,20 @@ mod tests {
         assert!(newer.contains("newer Donna (format 99"), "{newer}");
         assert!(error(|v| v["format"] = json!(0)).contains("unknown format"));
         assert!(error(|v| remove(v, "format")).contains("not a complete Donna export"));
+    }
+
+    #[test]
+    fn format_1_has_no_projects() {
+        let text = include_str!("../tests/data/export-v1.json");
+        let backup = Backup::parse(text).unwrap();
+        assert_eq!((backup.format, backup.tasks.len(), backup.attention.len()), (FORMAT, 3, 3));
+        assert!(backup.attention.iter().all(|record| record.project.is_none()));
+        assert!(backup.attention[0].due.is_some() && backup.attention[0].waiting_on.is_some());
+
+        let mut mixed = sample();
+        mixed["format"] = json!(1);
+        let error = format!("{:#}", Backup::parse(&mixed.to_string()).unwrap_err());
+        assert!(error.contains("unknown field `project`"), "{error}");
     }
 
     #[test]
