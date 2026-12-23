@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
-use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
+use clap::{Arg, ArgAction, ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use donna::app::{App, Changes, Choice, Due, Entry, Filing, Link};
 use donna::dates::{DEFAULT_SNOOZE, When};
 use donna::item::{ItemRef, Place, Project};
@@ -37,7 +37,7 @@ struct Cli {
 
 #[derive(Args)]
 struct Scope {
-    /// Show only one project
+    /// Only this project
     #[arg(short, long, value_name = "NAME")]
     project: Option<Project>,
 }
@@ -72,6 +72,7 @@ impl ChoiceFlags {
 enum Command {
     /// Add a task
     Add {
+        /// What to do, in quotes
         title: String,
         /// A row ID, file, folder or URL that the task is about
         #[arg(long)]
@@ -86,9 +87,8 @@ enum Command {
         project: Option<Project>,
     },
     /// Show what needs attention today, or plan a task for today
-    ///
-    /// With a task, this also ends its snooze or wait.
     Today {
+        /// A task to plan for today, such as 3, which ends its snooze or wait
         #[arg(value_name = "REF", conflicts_with = "project")]
         item_ref: Option<ItemRef>,
         #[command(flatten)]
@@ -96,17 +96,19 @@ enum Command {
     },
     /// Do a task in the next week or so, and end its snooze or wait
     Soon {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
     /// Put a task in LATER, and end its snooze or wait
     Later {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
-    /// List open items in groups, with only a count of later and snoozed items
+    /// List open tasks in groups, and count the later and snoozed ones
     List {
-        /// Print the later and snoozed items too
+        /// Print the later and snoozed tasks too
         #[arg(long)]
         all: bool,
         #[command(flatten)]
@@ -127,11 +129,12 @@ enum Command {
     },
     /// Change a task's place in the order of TODAY, or of a project
     Rank {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
         /// The new place: p1 is the first
         place: Place,
-        /// Move it in the list of this project
+        /// Change its place in this project, not in TODAY
         #[arg(short, long, value_name = "NAME")]
         project: Option<Project>,
     },
@@ -141,13 +144,14 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Answer for each new or stale item with one key
+    /// Decide when to do each new or stale task, with one key each
     Triage {
         #[command(flatten)]
         scope: Scope,
     },
-    /// Show one item
+    /// Show everything about a task: its link, deadline, project and state
     Show {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
@@ -157,6 +161,7 @@ enum Command {
         .required(true)
         .multiple(true))]
     Edit {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
         /// The deadline: today, tomorrow, a weekday, 3d or YYYY-MM-DD
@@ -181,37 +186,39 @@ enum Command {
         #[arg(long, conflicts_with = "link")]
         no_link: bool,
     },
-    /// Hide an item until a day, unless its deadline comes first
+    /// Hide a task until a day, unless its deadline comes first
     Snooze {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
         /// Tomorrow, a weekday, 3d or YYYY-MM-DD
         #[arg(default_value = DEFAULT_SNOOZE)]
         when: When,
     },
-    /// Mark an item as waiting on a person, an event or another task
-    ///
-    /// When it waits on a task, it comes back to TODAY once that task is done.
+    /// Hold a task until a person, an event or another task is ready
     Wait {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
-        /// Such as "Sam", 3, or the row ID that a task links to
+        /// Such as "Sam", or a task that ends the wait when it is done: its number, or the row
+        /// ID that it links to
         who: String,
     },
-    /// Mark an item as in progress, and end a snooze or a wait
+    /// Mark a task as in progress, and end its snooze or wait
     Start {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
     /// Complete a task
     Done {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
-    /// Remove a task for good, such as one that was added by mistake
-    ///
-    /// For work that is finished, use `done`.
+    /// Remove a task for good, without asking (for finished work, use `done`)
     Delete {
+        /// The number at the start of a row, such as 3
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
@@ -224,9 +231,44 @@ enum Command {
     },
 }
 
+/// How `donna -h` groups the commands. Clap can only print them as one list.
+const COMMAND_GROUPS: [(&str, &[&str]); 5] = [
+    ("See", &["list", "show", "history", "projects"]),
+    ("Decide", &["plan", "triage", "today", "soon", "later", "snooze", "wait"]),
+    ("Work", &["start", "done", "rank"]),
+    ("Change", &["add", "edit", "delete"]),
+    ("Data", &["export", "import"]),
+];
+
+/// The command line, with the help that the derive can't describe.
+fn command() -> clap::Command {
+    let mut command = Cli::command();
+    for name in ["plan", "triage"] {
+        // They refuse --json, so their help must not offer it.
+        let json = Arg::new("json").long("json").action(ArgAction::SetTrue).hide(true);
+        command = command.mut_subcommand(name, |sub| sub.arg(json));
+    }
+    let styles = command.get_styles();
+    let (header, literal) = (styles.get_header(), styles.get_literal());
+    let mut help = "{about}\n\n{usage-heading} {usage}\n\n\
+                    With no command, donna shows what needs attention today.\n"
+        .to_owned();
+    for (group, names) in COMMAND_GROUPS {
+        help += &format!("\n{header}{group}:{header:#}\n");
+        for name in names {
+            let about = command.find_subcommand(name).and_then(|sub| sub.get_about());
+            let about = about.map(ToString::to_string).unwrap_or_default();
+            help += &format!("  {literal}{name:<10}{literal:#}{about}\n");
+        }
+    }
+    help += &format!("\n{header}Options:{header:#}\n{{options}}");
+    command.help_template(help)
+}
+
 /// Exit codes: 0 success, 1 failure, 2 bad usage (from clap).
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::from_arg_matches(&command().get_matches()).unwrap_or_else(|e| e.exit());
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         // The reader closed the pipe, as `head` does. That is not a failure.
         Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
@@ -255,7 +297,8 @@ fn scope(cli: &mut Cli) -> Option<Project> {
         ) => scope.project.take(),
         Some(Command::Rank { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
-            let message = "before a command, --project works only with today, list, history, plan, triage and rank";
+            let message = "before a command, --project works only with today, list, history, \
+                           plan, triage and rank";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
         Some(_) => None,
@@ -523,6 +566,35 @@ mod tests {
 
     #[test]
     fn cli_definition_is_valid() {
-        Cli::command().debug_assert();
+        command().debug_assert();
+    }
+
+    #[test]
+    fn the_help_groups_every_command_once() {
+        let command = Cli::command();
+        let mut actual: Vec<_> = command.get_subcommands().map(|sub| sub.get_name()).collect();
+        let mut grouped: Vec<_> =
+            COMMAND_GROUPS.iter().flat_map(|(_, names)| names.iter().copied()).collect();
+        actual.sort_unstable();
+        grouped.sort_unstable();
+        assert_eq!(grouped, actual);
+    }
+
+    #[test]
+    fn the_help_describes_everything() {
+        let mut command = command();
+        command.build();
+        for sub in command.get_subcommands_mut().filter(|sub| sub.get_name() != "help") {
+            let name = sub.get_name().to_owned();
+            assert!(sub.get_about().is_some(), "{name}");
+            for arg in sub.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                assert!(arg.get_help().is_some(), "{name}: {}", arg.get_id());
+            }
+            let help = sub.render_long_help().to_string();
+            // Lists and docs say "task".
+            assert!(!help.contains("item"), "{help}");
+            let asks = ["plan", "triage"].contains(&&*name);
+            assert_eq!(help.contains("--json"), !asks, "{help}");
+        }
     }
 }

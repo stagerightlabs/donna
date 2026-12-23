@@ -51,7 +51,7 @@ donna add "Review the plan" --soon --link plan.md
 
 A task with a deadline, `--today`, `--soon` or `--later` is already triaged. Any other task starts in NEW.
 
-A link is a row ID, a file, a folder or a URL. The path of a file or folder that exists is saved in full, so it works from anywhere. `donna open 3` shows a linked file in your viewer. For any other link, use `donna show 3`.
+A link is a row ID, a file, a folder or a URL. The path of a file or folder that exists is saved in full, so it works from anywhere. `donna show 3` prints it.
 
 A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a date such as `2027-01-31`. A weekday is always after today, so `friday` on a Friday is a week away.
 
@@ -60,9 +60,9 @@ Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type 
 ## Correct a task
 
 ```bash
-donna set 3 --title "Call the new printer"
-donna set 3 --link ~/plans/new-name/plan.md    # after a file moved, for example
-donna set 3 --no-link                          # remove the link
+donna edit 3 --title "Call the new printer"
+donna edit 3 --link ~/plans/new-name/plan.md    # after a file moved, for example
+donna edit 3 --no-link                          # remove the link
 ```
 
 These work on open tasks only. A new title or link does not count as working on the task: a stale task stays in STALE, and a snooze or a wait goes on.
@@ -79,32 +79,32 @@ For an open task, Donna prints the command that adds it again. The new task gets
 
 A task that waited on it comes back to TODAY as "task:3 was deleted".
 
-## Start the day
+## Plan the day
 
-`donna day` plans the day in three short steps. Each one says what it is for and what to type.
+`donna plan` plans the day in three short steps. Each one says what it is for and what to type.
 
 1. **Clear what is left over.** It asks about each task that you planned for a previous day, and each one that is back from a snooze or a wait. The keys are the same as in [triage](#triage). A task that is overdue or due today is not asked about, because it stays in TODAY anyway.
 2. **Add tasks.** It prints TODAY and SOON. Type the numbers of the tasks to add, such as `4 12`, or press Enter for none. The number of any other open task works too.
 3. **Put them in order.** Type moves such as `4 p1`, and press Enter when the order is right.
 
-A step with nothing to do says so and goes on to the next. Each answer is saved at once, so you can stop at any time with Escape or `q`, and run it again later the same day. `donna day -p relay` plans only one project.
+A step with nothing to do says so and goes on to the next. Each answer is saved at once, so you can stop at any time with Escape or `q`, and run it again later the same day. `donna plan -p relay` plans only one project.
 
-`donna day` does not ask about NEW and STALE tasks. It ends with a count of them, and `donna triage` goes through them.
+`donna plan` does not ask about NEW and STALE tasks. It ends with a count of them, and `donna triage` goes through them.
 
 ## Put tasks in order
 
 ```bash
-donna move 27 p1             # do task 27 first today
-donna move 27 p2 -p relay    # make it second in a project
+donna rank 27 p1             # do task 27 first today
+donna rank 27 p2 -p relay    # make it second in a project
 ```
 
 TODAY is numbered from `P1`. So is the list of one project, `donna list -p relay`. When you finish P1, the next task becomes P1.
 
-- **There is one order for all tasks.** TODAY and each project show their part of it. When you move a task in TODAY, its project changes to match.
+- **There is one order for all tasks.** TODAY and each project show their part of it. When you rank a task in TODAY, its project changes to match.
 - **Only you change the order.** A new task goes to the bottom. A deadline does not move a task in TODAY, but an overdue one has a red note.
 - **A task keeps its place when it changes group.** Tasks that you put in order in a project arrive in TODAY in that order.
 - **In a project, waiting and snoozed tasks have no number**, because you can't work on them yet. They go back to their old place when they return.
-- **`p1` is a place, not a task.** Only a move accepts it, because the task in a place changes.
+- **`p1` is a place, not a task.** Only `rank` accepts it, because the task in a place changes.
 
 `donna -p relay` shows the project's numbers, so some can be missing: P2 may not be planned for today.
 
@@ -112,14 +112,14 @@ TODAY is numbered from `P1`. So is the list of one project, `donna list -p relay
 
 ```bash
 donna add "Refresh the UI" -p relay    # add a task to a project
-donna set 3 -p relay                   # move a task
-donna set 3 --no-project               # take it out again
+donna edit 3 -p relay                  # move a task
+donna edit 3 --no-project              # take it out again
 donna -p relay                         # what needs attention today, in one project
 donna list -p relay                    # everything open in one project
 donna projects                         # every project with open tasks
 ```
 
-`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `history`, `day` and `triage`.
+`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `history`, `plan` and `triage`.
 
 A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
 
@@ -151,8 +151,10 @@ A started item stays in SOON when you choose `later`. Snooze it instead to get i
 
 ```bash
 donna start 3                  # in progress
-donna set 3 --today            # or --soon, or --later
-donna set 3 --due 2027-01-31   # or --no-due to remove the deadline
+donna today 3                  # do it today
+donna soon 3                   # do it in the next week or so
+donna later 3                  # it can wait
+donna edit 3 --due 2027-01-31  # or --no-due to remove the deadline
 donna done 3
 ```
 
@@ -170,7 +172,7 @@ donna wait 5 3           # hold task 5 until task 3 is done
 - **A wait on a task ends when that task is done.** Task 5 comes back to TODAY as "task:3 is done", and `donna done 3` lists what is ready. If you also snoozed task 5, it stays hidden until its day.
 - **A row ID works too.** `donna wait 5 ENG-245` waits for the task that links to that row. If no other task links to it, or several open ones do, nothing can end the wait, and Donna warns you.
 - **Both take an item out of TODAY**, unless it is due today or overdue.
-- **`start`, `--today`, `--soon` and `--later` end a snooze or a wait.**
+- **`start`, `today`, `soon` and `later` end a snooze or a wait.**
 
 ## Back up, restore or wipe your tasks
 
@@ -193,13 +195,13 @@ Each popup runs `donna`, then leaves a prompt open for the next command. Escape,
 
 ## Use Donna in a script
 
-Every command except `triage` and `day` takes `--json`. With it, Donna never prompts or opens another program.
+Every command except `triage` and `plan` takes `--json`.
 
 ```bash
 donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 ```
 
-`donna today --json` has the open items in `items`, and what was finished today in `done`. `donna list --json` includes the later items, but needs `--all` for the snoozed ones. The JSON can still change.
+`donna today --json` has the open tasks in `items`, and what was finished today in `done`. `donna list --json` includes the later tasks, but needs `--all` for the snoozed ones. The JSON can still change.
 
 `donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`.
 
