@@ -89,24 +89,31 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["add"],
         &["nope"],
         &["list", "--nope"],
-        &["set", "1"],
-        &["set", "1", "--due", "someday"],
-        &["set", "1", "--urgency", "soon"],
-        &["set", "1", "--today", "--soon"],
+        &["edit", "1"],
+        &["edit", "1", "--due", "someday"],
+        &["edit", "1", "--urgency", "soon"],
+        &["edit", "1", "--today"],
+        &["today", "1", "-p", "home"],
+        &["-p", "home", "today", "1"],
+        &["soon"],
+        &["later"],
+        &["set", "1", "--today"],
+        &["day"],
+        &["move", "1", "p1"],
         &["add", "Two", "--soon", "--later"],
         &["next"],
         &["done", "p1"],
-        &["move", "1", "1"],
-        &["move", "p1", "p2"],
-        &["move", "1", "p0"],
+        &["rank", "1", "1"],
+        &["rank", "p1", "p2"],
+        &["rank", "1", "p0"],
         &["add", "Two", "-p", "two words"],
-        &["set", "1", "-p", "home", "--no-project"],
+        &["edit", "1", "-p", "home", "--no-project"],
         &["-p", "home", "add", "Two"],
         &["-p", "home", "done", "1"],
         &["-p", "home", "projects"],
         &["-p", "home", "list", "-p", "home"],
-        &["set", "1", "--due", "3d", "--no-due"],
-        &["set", "1", "--link", "ENG-245", "--no-link"],
+        &["edit", "1", "--due", "3d", "--no-due"],
+        &["edit", "1", "--link", "ENG-245", "--no-link"],
         &["snooze"],
     ] {
         donna.text(args, 2);
@@ -129,11 +136,11 @@ fn a_deadline_beats_a_snooze() {
     assert_eq!(snoozed["group"], "soon");
     assert!(snoozed["attention_at"].is_string());
     assert_eq!(donna.text(&["list"], 0).0, "  SOON  1\n\n  1.  Pay rent   due tomorrow\n");
-    donna.json(&["set", "1", "--due", "today"]);
+    donna.json(&["edit", "1", "--due", "today"]);
     assert_eq!(donna.text(&[], 0).0, "  TODAY  1\n\n  1.  P1  Pay rent   due today\n");
     assert_eq!(donna.json(&["today"]), donna.json(&[]));
 
-    donna.json(&["set", "1", "--no-due"]);
+    donna.json(&["edit", "1", "--no-due"]);
     assert_eq!(donna.text(&["list"], 0).0, "  1 snoozed\n");
     let all = donna.text(&["list", "--all"], 0).0;
     assert_eq!(all, "  SNOOZED  1\n\n  1.  Pay rent   for 3 days\n");
@@ -146,11 +153,11 @@ fn a_deadline_beats_a_snooze() {
 fn each_decision_replaces_the_one_before() {
     let donna = Donna::new();
     check(&donna, &["add", "Fix the gate", "--soon"], "soon", "marked soon");
-    check(&donna, &["set", "1", "--today"], "today", "planned for today");
+    check(&donna, &["today", "1"], "today", "planned for today");
     check(&donna, &["wait", "1", "Sam\n"], "waiting", "waiting on Sam");
     check(&donna, &["start", "1"], "soon", "in progress");
     donna.json(&["snooze", "1", "3d"]);
-    check(&donna, &["set", "1", "--soon"], "soon", "marked soon");
+    check(&donna, &["soon", "1"], "soon", "marked soon");
     donna.json(&["wait", "1", "Sam"]);
     check(&donna, &["snooze", "1"], "snoozed", "snoozed for 3 days");
     assert_eq!(donna.json(&["show", "1"])["waiting_on"], "Sam");
@@ -200,8 +207,8 @@ fn a_finished_task_releases_what_waits_on_it() {
     assert!(donna.text(&["wait", "1", "2"], 1).1.contains("task:1 is already done"));
 
     // A new title does not answer it, and a new deadline does.
-    is(&["set", "2", "--title", "Paint it"], "today", "task:1 is done");
-    is(&["set", "2", "--due", "30d"], "soon", "marked soon");
+    is(&["edit", "2", "--title", "Paint it"], "today", "task:1 is done");
+    is(&["edit", "2", "--due", "30d"], "soon", "marked soon");
     assert!(donna.json(&["show", "2"])["waiting_on"].is_null());
     let released = donna.json(&["done", "2"])["released"].clone();
     assert_eq!((released.as_array().unwrap().len(), &released[0]["ref"]), (1, &"task:4".into()));
@@ -375,21 +382,21 @@ fn leftovers_stay_in_today_until_the_next_choice() {
     plan_for_january();
     is_left_over(donna.json(&["show", "1"]));
     is_left_over(donna.json(&["start", "1"]));
-    is_left_over(donna.json(&["set", "1", "--due", "30d"]));
-    assert_eq!(donna.json(&["set", "1", "--today"])["planned_for"], today);
+    is_left_over(donna.json(&["edit", "1", "--due", "30d"]));
+    assert_eq!(donna.json(&["today", "1"])["planned_for"], today);
 
     for (args, group) in [
-        (&["set", "1", "--soon"][..], "soon"),
-        (&["set", "1", "--later"], "soon"), // It is started, so it can't be in LATER.
+        (&["soon", "1"][..], "soon"),
+        (&["later", "1"], "soon"), // It is started, so it can't be in LATER.
         (&["snooze", "1"], "snoozed"),
         (&["wait", "1", "Sam"], "waiting"),
     ] {
-        donna.json(&["set", "1", "--today"]);
+        donna.json(&["today", "1"]);
         plan_for_january();
         let entry = donna.json(args);
         assert_eq!((&entry["group"], &entry["planned_for"]), (&group.into(), &Value::Null));
     }
-    check(&donna, &["set", "1", "--today"], "today", "planned for today");
+    check(&donna, &["today", "1"], "today", "planned for today");
     assert_eq!(donna.json(&["show", "1"])["waiting_on"], Value::Null);
 }
 
@@ -457,7 +464,7 @@ fn today_counts_the_rest_when_it_is_empty() {
 #[test]
 fn commands_that_ask_refuse_to_run_without_a_terminal() {
     let donna = Donna::new();
-    for name in ["triage", "day"] {
+    for name in ["triage", "plan"] {
         let error = donna.text(&[name], 1).1;
         assert!(error.contains(&format!("{name} needs a terminal")), "{error}");
         donna.text(&[name, "--json"], 2);
@@ -568,14 +575,14 @@ fn filing_an_item_is_not_a_decision() {
     let donna = Donna::new();
     donna.json(&["add", "Oil the gate", "--soon"]);
     set_attention(&donna, "last_touched = '2026-01-01T12:00:00Z'");
-    let filed = donna.json(&["set", "1", "-p", "garden"]);
+    let filed = donna.json(&["edit", "1", "-p", "garden"]);
     assert_eq!((&filed["group"], &filed["project"]), (&"stale".into(), &"garden".into()));
     set_attention(&donna, "attention_at = '2026-01-01'");
-    check(&donna, &["set", "1", "--no-project"], "today", "back from a snooze");
+    check(&donna, &["edit", "1", "--no-project"], "today", "back from a snooze");
     assert_eq!(donna.json(&["show", "1"])["project"], Value::Null);
 
-    // With a decision beside it, the item is touched as usual.
-    check(&donna, &["set", "1", "-p", "home", "--soon"], "soon", "marked soon");
+    // With a deadline beside it, the item is touched as usual.
+    check(&donna, &["edit", "1", "-p", "home", "--due", "30d"], "soon", "marked soon");
     assert_eq!(donna.json(&["show", "1"])["project"], "home");
 }
 
@@ -590,7 +597,7 @@ fn a_title_and_a_link_can_change() {
     let before = donna.json(&["show", "1"]);
     assert_eq!(before["group"], "stale");
 
-    let changed = donna.json(&["set", "1", "--title", " Paint\nthe gate ", "--link", "plans"]);
+    let changed = donna.json(&["edit", "1", "--title", " Paint\nthe gate ", "--link", "plans"]);
     assert_eq!(changed["title"], "Paint the gate");
     let link = changed["link"].as_str().unwrap();
     assert!(link.starts_with('/') && link.ends_with("/plans"), "{link}");
@@ -599,16 +606,16 @@ fn a_title_and_a_link_can_change() {
     assert_eq!(donna.json(&["show", "1"]), changed);
 
     // A row ID is not the folder with the same name.
-    assert_eq!(donna.json(&["set", "1", "--link", "ENG-245"])["link"], "ENG-245");
-    for args in [&["set", "1", "--title", " "][..], &["set", "1", "--no-due", "--link", " "]] {
+    assert_eq!(donna.json(&["edit", "1", "--link", "ENG-245"])["link"], "ENG-245");
+    for args in [&["edit", "1", "--title", " "][..], &["edit", "1", "--no-due", "--link", " "]] {
         donna.text(args, 1);
     }
-    let cleared = donna.json(&["set", "1", "--no-link", "--soon"]);
+    let cleared = donna.json(&["edit", "1", "--no-link", "--no-due"]);
     assert!(cleared["link"].is_null());
     assert_eq!((&cleared["title"], &cleared["group"]), (&changed["title"], &"soon".into()));
 
     donna.json(&["done", "1"]);
-    assert!(donna.text(&["set", "1", "--title", "Late"], 1).1.contains("already done"));
+    assert!(donna.text(&["edit", "1", "--title", "Late"], 1).1.contains("already done"));
 }
 
 #[test]
@@ -654,26 +661,26 @@ fn moving_an_item_changes_one_shared_order() {
     for (title, project) in [("a", "garden"), ("b", "home"), ("c", "garden"), ("d", "garden")] {
         donna.json(&["add", title, "-p", project, "--today"]);
     }
-    donna.json(&["set", "3", "--soon"]);
+    donna.json(&["soon", "3"]);
     let garden = ["list", "-p", "garden"];
     assert_eq!(order(&donna, &["today"]), ["1:P1", "2:P2", "4:P3"]);
     assert_eq!(order(&donna, &garden), ["1:P1", "3:P2", "4:P3"]);
     assert_eq!(order(&donna, &["today", "-p", "garden"]), ["1:P1", "4:P3"]);
 
-    assert_eq!(order(&donna, &["move", "4", "p1"]), ["4:P1", "1:P2", "2:P3"]);
+    assert_eq!(order(&donna, &["rank", "4", "p1"]), ["4:P1", "1:P2", "2:P3"]);
     assert_eq!(order(&donna, &garden), ["4:P1", "1:P2", "3:P3"]);
-    assert_eq!(order(&donna, &["move", "4", "P2"]), ["1:P1", "4:P2", "2:P3"]);
-    assert_eq!(order(&donna, &["move", "4", "p2"]), ["1:P1", "4:P2", "2:P3"]);
-    assert_eq!(order(&donna, &["move", "1", "p99"]), ["4:P1", "2:P2", "1:P3"]);
-    let moved = order(&donna, &["move", "3", "p1", "-p", "garden"]);
+    assert_eq!(order(&donna, &["rank", "4", "P2"]), ["1:P1", "4:P2", "2:P3"]);
+    assert_eq!(order(&donna, &["rank", "4", "p2"]), ["1:P1", "4:P2", "2:P3"]);
+    assert_eq!(order(&donna, &["rank", "1", "p99"]), ["4:P1", "2:P2", "1:P3"]);
+    let moved = order(&donna, &["rank", "3", "p1", "-p", "garden"]);
     assert_eq!(moved, ["3:P1", "4:P2", "1:P3"]);
-    assert_eq!(order(&donna, &["-p", "garden", "move", "3", "p3"]), ["4:P1", "1:P2", "3:P3"]);
+    assert_eq!(order(&donna, &["-p", "garden", "rank", "3", "p3"]), ["4:P1", "1:P2", "3:P3"]);
     assert_eq!(order(&donna, &["today"]), ["4:P1", "2:P2", "1:P3"]);
 
     // It keeps its place when it joins TODAY, and a new deadline moves nothing.
-    donna.json(&["move", "3", "p1", "-p", "garden"]);
-    donna.json(&["set", "3", "--today"]);
-    donna.json(&["set", "1", "--due", "2026-01-01"]);
+    donna.json(&["rank", "3", "p1", "-p", "garden"]);
+    donna.json(&["today", "3"]);
+    donna.json(&["edit", "1", "--due", "2026-01-01"]);
     assert_eq!(order(&donna, &["today"]), ["3:P1", "4:P2", "2:P3", "1:P4"]);
     donna.json(&["done", "3"]);
     assert_eq!(order(&donna, &["today"]), ["4:P1", "2:P2", "1:P3"]);
@@ -692,10 +699,10 @@ fn items_that_cannot_be_worked_on_lose_their_number_but_not_their_place() {
     assert_eq!(order(&donna, &["list", "-p", "garden"]), ["3:P1", "4:P2", "1"]);
     assert_eq!(order(&donna, &["list", "-p", "garden", "--all"]), ["3:P1", "4:P2", "1", "2"]);
     for (args, expected) in [
-        (&["move", "3", "p1"][..], "donna set 3 --today"),
-        (&["move", "1", "p1", "-p", "garden"], "while it is waiting on Sam"),
-        (&["move", "2", "p1", "-p", "garden"], "donna start 2"),
-        (&["move", "9", "p1"], "does not exist"),
+        (&["rank", "3", "p1"][..], "donna today 3"),
+        (&["rank", "1", "p1", "-p", "garden"], "while it is waiting on Sam"),
+        (&["rank", "2", "p1", "-p", "garden"], "donna start 2"),
+        (&["rank", "9", "p1"], "does not exist"),
         (&["done", "p1"], "Use the number at the start of the row"),
     ] {
         let code = if args[0] == "done" { 2 } else { 1 };
@@ -703,8 +710,8 @@ fn items_that_cannot_be_worked_on_lose_their_number_but_not_their_place() {
         assert!(error.contains(expected), "{args:?}: {error}");
     }
     donna.json(&["add", "e", "-p", "home"]);
-    let error = donna.text(&["move", "5", "p1", "-p", "garden"], 1).1;
-    assert!(error.contains("donna set 5 -p garden"), "{error}");
+    let error = donna.text(&["rank", "5", "p1", "-p", "garden"], 1).1;
+    assert!(error.contains("donna edit 5 -p garden"), "{error}");
 
     donna.json(&["start", "1"]);
     donna.json(&["start", "2"]);
@@ -717,6 +724,6 @@ fn moving_an_item_does_not_touch_it() {
     donna.json(&["add", "a", "-p", "garden", "--soon"]);
     donna.json(&["add", "b", "-p", "garden"]);
     set_attention(&donna, "last_touched = '2026-01-01T12:00:00Z'");
-    donna.json(&["move", "1", "p2", "-p", "garden"]);
+    donna.json(&["rank", "1", "p2", "-p", "garden"]);
     assert_eq!(donna.json(&["show", "1"])["group"], "stale");
 }

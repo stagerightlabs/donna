@@ -10,9 +10,9 @@ use serde::Serialize;
 use crate::backup::Backup;
 use crate::blockers::Blockers;
 use crate::dates::When;
-use crate::day::is_leftover;
 use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
 use crate::paths::Paths;
+use crate::plan::is_leftover;
 use crate::print::is_row_id;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
@@ -154,10 +154,9 @@ pub enum Link {
     Clear,
 }
 
-/// What `set` changes about an item. Anything that is `None` stays as it is.
+/// What `edit` changes about an item. Anything that is `None` stays as it is.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Changes {
-    pub choice: Option<Choice>,
     pub due: Option<Due>,
     pub filing: Option<Filing>,
     pub title: Option<String>,
@@ -336,7 +335,7 @@ impl App {
         Ok(history)
     }
 
-    /// The items that `day` asks about, in the shared order.
+    /// The items that `plan` asks about, in the shared order.
     pub fn leftovers(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
         let mut entries = self.today(project)?;
         entries.retain(is_leftover);
@@ -355,11 +354,10 @@ impl App {
         Ok(Entry::new(item, &self.store.blockers()?, &ZonedDateTime::now()))
     }
 
-    /// A new choice is a new decision, so it also ends a snooze or a wait. A new title, link
-    /// or project is not a decision about when to do the item, so on its own it does not
-    /// touch the item: a stale one stays stale, and a snooze that is over stays in TODAY.
+    /// A new title, link or project is not a decision about when to do the item, so on its own
+    /// it does not touch the item: a stale one stays stale, and a snooze that is over stays in TODAY.
     pub fn set(&mut self, item_ref: &ItemRef, changes: Changes) -> Result<Entry> {
-        let Changes { choice, due, filing, title, link } = changes;
+        let Changes { due, filing, title, link } = changes;
         let title = title.map(|title| stored_title(&title)).transpose()?;
         let link = match link {
             Some(Link::To(link)) => Some(Some(stored_link(&link)?)),
@@ -377,31 +375,30 @@ impl App {
                 filing.apply(&mut item.attention);
             }
         };
-        if choice.is_none() && due.is_none() {
+        let Some(due) = due else {
             return self.edit(item_ref, |item, _| {
                 describe(item);
                 Ok(())
             });
-        }
+        };
         self.change(item_ref, |item, now| {
             describe(item);
-            match due {
-                Some(Due::On(when)) => item.attention.due = Some(when.on(now.date())?),
-                Some(Due::Clear) => item.attention.due = None,
-                None => {}
-            }
-            if let Some(choice) = choice {
-                choice.apply(&mut item.attention, now.date());
-                item.attention.attention_at = None;
-                item.attention.waiting_on = None;
-            }
+            item.attention.due = match due {
+                Due::On(when) => Some(when.on(now.date())?),
+                Due::Clear => None,
+            };
             Ok(())
         })
     }
 
-    /// Changes only when to do an item.
+    /// Chooses when to do an item. This is a new decision, so it also ends a snooze or a wait.
     pub fn choose(&mut self, item_ref: &ItemRef, choice: Choice) -> Result<Entry> {
-        self.set(item_ref, Changes { choice: Some(choice), ..Changes::default() })
+        self.change(item_ref, |item, now| {
+            choice.apply(&mut item.attention, now.date());
+            item.attention.attention_at = None;
+            item.attention.waiting_on = None;
+            Ok(())
+        })
     }
 
     /// Changes only the project.
@@ -589,15 +586,15 @@ fn linked_file(link: &str) -> Option<PathBuf> {
 fn no_place(entry: &Entry, project: Option<&Project>) -> String {
     let (item_ref, id) = (&entry.item.item_ref, entry.item.item_ref.short());
     let Some(project) = project else {
-        return format!("{item_ref} is not in TODAY. To add it: donna set {id} --today");
+        return format!("{item_ref} is not in TODAY. To add it: donna today {id}");
     };
     if entry.item.attention.project.as_ref() != Some(project) {
-        return format!("{item_ref} is not in {project}. To add it: donna set {id} -p {project}");
+        return format!("{item_ref} is not in {project}. To add it: donna edit {id} -p {project}");
     }
     let reason = entry.verdict.as_ref().map_or("not open", |verdict| &verdict.reason);
     format!(
         "{item_ref} has no place in {project} while it is {reason}. \
-         To bring it back: donna start {id}, or donna set {id} --soon"
+         To bring it back: donna start {id}, or donna soon {id}"
     )
 }
 

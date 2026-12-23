@@ -8,9 +8,9 @@ use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
 use donna::app::{App, Changes, Choice, Due, Entry, Filing, Link};
 use donna::config::Config;
 use donna::dates::{DEFAULT_SNOOZE, When};
-use donna::day::day;
 use donna::item::{ItemRef, Place, Project};
 use donna::paths::Paths;
+use donna::plan::plan;
 use donna::print;
 use donna::style::Style;
 use donna::terminal::Terminal;
@@ -87,10 +87,24 @@ enum Command {
         #[arg(short, long, value_name = "NAME")]
         project: Option<Project>,
     },
-    /// Show what needs attention today (the default)
+    /// Show what needs attention today, or plan a task for today
+    ///
+    /// With a task, this also ends its snooze or wait.
     Today {
+        #[arg(value_name = "REF", conflicts_with = "project")]
+        item_ref: Option<ItemRef>,
         #[command(flatten)]
         scope: Scope,
+    },
+    /// Do a task in the next week or so, and end its snooze or wait
+    Soon {
+        #[arg(value_name = "REF")]
+        item_ref: ItemRef,
+    },
+    /// Put a task in LATER, and end its snooze or wait
+    Later {
+        #[arg(value_name = "REF")]
+        item_ref: ItemRef,
     },
     /// List open items in groups, with only a count of later and snoozed items
     List {
@@ -108,13 +122,13 @@ enum Command {
         #[command(flatten)]
         scope: Scope,
     },
-    /// Start the day: clear what is left over, add tasks, and put them in order
-    Day {
+    /// Plan the day: clear what is left over, add tasks, and put them in order
+    Plan {
         #[command(flatten)]
         scope: Scope,
     },
-    /// Move an item to a place in TODAY, or in a project
-    Move {
+    /// Change a task's place in the order of TODAY, or of a project
+    Rank {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
         /// The new place: p1 is the first
@@ -139,21 +153,14 @@ enum Command {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
     },
-    /// Choose when to do an item, or change its deadline, project, title or link
-    ///
-    /// --today, --soon and --later also end a snooze or a wait.
+    /// Change a task's title, link, deadline or project
     #[command(group = ArgGroup::new("change")
-        .args([
-            "today", "soon", "later", "due", "no_due", "project", "no_project", "title", "link",
-            "no_link",
-        ])
+        .args(["due", "no_due", "project", "no_project", "title", "link", "no_link"])
         .required(true)
         .multiple(true))]
-    Set {
+    Edit {
         #[arg(value_name = "REF")]
         item_ref: ItemRef,
-        #[command(flatten)]
-        flags: ChoiceFlags,
         /// The deadline: today, tomorrow, a weekday, 3d or YYYY-MM-DD
         #[arg(long, value_name = "WHEN")]
         due: Option<When>,
@@ -237,21 +244,25 @@ fn main() -> ExitCode {
     }
 }
 
-/// The project to show, from before or after the command name.
+/// The project to show or to rank in, from before or after the command name.
 fn scope(cli: &mut Cli) -> Option<Project> {
     let before = cli.scope.project.take();
     let after = match &mut cli.command {
         None => None,
+        Some(Command::Today { item_ref: Some(_), .. }) if before.is_some() => {
+            let message = "--project only filters the list, so it can't be used with a task";
+            Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
+        }
         Some(
-            Command::Today { scope }
+            Command::Today { scope, .. }
             | Command::List { scope, .. }
             | Command::History { scope, .. }
-            | Command::Day { scope }
+            | Command::Plan { scope }
             | Command::Triage { scope },
         ) => scope.project.take(),
-        Some(Command::Move { project, .. }) => project.take(),
+        Some(Command::Rank { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
-            let message = "before a command, --project works only with today, list, history, day, triage and move";
+            let message = "before a command, --project works only with today, list, history, plan, triage and rank";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
         Some(_) => None,
@@ -270,7 +281,7 @@ fn run(mut cli: Cli) -> Result<()> {
     let interactive = io::stdin().is_terminal() && out.is_terminal();
     let asks = match cli.command {
         Some(Command::Triage { .. }) => Some("triage"),
-        Some(Command::Day { .. }) => Some("day"),
+        Some(Command::Plan { .. }) => Some("plan"),
         _ => None,
     };
     if let Some(name) = asks {
@@ -288,11 +299,20 @@ fn run(mut cli: Cli) -> Result<()> {
     let paths = Paths::from_env()?;
     let mut app = App::open(&paths)?;
 
-    let default = Command::Today { scope: Scope { project: None } };
+    let default = Command::Today { item_ref: None, scope: Scope { project: None } };
     match cli.command.unwrap_or(default) {
         Command::Add { title, link, due, flags, project } => {
             let entry = app.add(&title, link.as_deref(), due, flags.choice(), project)?;
             write_result(&mut out, text, "Added", &entry)?;
+        }
+        Command::Today { item_ref: Some(item_ref), .. } => {
+            write_result(&mut out, text, "Set", &app.choose(&item_ref, Choice::Today)?)?
+        }
+        Command::Soon { item_ref } => {
+            write_result(&mut out, text, "Set", &app.choose(&item_ref, Choice::Soon)?)?
+        }
+        Command::Later { item_ref } => {
+            write_result(&mut out, text, "Set", &app.choose(&item_ref, Choice::Later)?)?
         }
         Command::Today { .. } => write_today(&mut out, &app, project, cli.json, style)?,
         Command::History { all, .. } => {
@@ -302,7 +322,7 @@ fn run(mut cli: Cli) -> Result<()> {
             Some(project) => write_project(&mut out, &app, project, all, cli.json, style)?,
             None => write_list(&mut out, &app, all, cli.json, style)?,
         },
-        Command::Move { item_ref, place, .. } => {
+        Command::Rank { item_ref, place, .. } => {
             app.move_to(&item_ref, place, project)?;
             // The numbers of other items change too, so show the whole list.
             match project {
@@ -318,7 +338,7 @@ fn run(mut cli: Cli) -> Result<()> {
                 print::projects(&mut out, &projects, style)?;
             }
         }
-        Command::Day { .. } => day(&mut app, &mut Terminal, &mut out, project, style)?,
+        Command::Plan { .. } => plan(&mut app, &mut Terminal, &mut out, project, style)?,
         Command::Triage { .. } => walk(&mut app, &mut Terminal, &mut out, project, style)?,
         Command::Show { item_ref } => {
             let entry = app.show(&item_ref)?;
@@ -328,23 +348,13 @@ fn run(mut cli: Cli) -> Result<()> {
                 print::details(&mut out, &entry, style)?;
             }
         }
-        Command::Set {
-            item_ref,
-            flags,
-            due,
-            no_due,
-            project,
-            no_project,
-            title,
-            link,
-            no_link,
-        } => {
+        Command::Edit { item_ref, due, no_due, project, no_project, title, link, no_link } => {
             let due = if no_due { Some(Due::Clear) } else { due.map(Due::On) };
             let filing = if no_project { Some(Filing::Out) } else { project.map(Filing::In) };
             let link = if no_link { Some(Link::Clear) } else { link.map(Link::To) };
-            let changes = Changes { choice: flags.choice(), due, filing, title, link };
+            let changes = Changes { due, filing, title, link };
             let entry = app.set(&item_ref, changes)?;
-            write_result(&mut out, text, "Set", &entry)?;
+            write_result(&mut out, text, "Edited", &entry)?;
         }
         Command::Snooze { item_ref, when } => {
             let entry = app.snooze(&item_ref, when)?;
