@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (2026-12-23)
+
+### Features
+
+- **cli:** plan the day ([#12](https://github.com/stagerightlabs/donna/pull/12))
+- **cli:** put tasks in order ([#11](https://github.com/stagerightlabs/donna/pull/11))
+- **cli:** list the projects ([#10](https://github.com/stagerightlabs/donna/pull/10))
+- **cli:** group tasks by project ([#9](https://github.com/stagerightlabs/donna/pull/9))
+
 ## 0.2.0 (2026-12-23)
 
 ### Features
