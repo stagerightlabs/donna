@@ -1,0 +1,230 @@
+//! The file that `export` writes and `import` reads.
+//!
+//! These types are separate from `Item`, so a change to the `--json` output can't break old
+//! backups. Any change to the fields needs a new `FORMAT`, and a conversion from the one before.
+
+use std::collections::HashSet;
+
+use anyhow::{Context, Result, bail};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+
+use crate::app::one_line;
+use crate::item::{Attention, ItemRef, Urgency};
+
+const FORMAT: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backup {
+    format: u32,
+    /// Says which release wrote the file. Import ignores the value.
+    donna_version: String,
+    exported_at: Timestamp,
+    pub tasks: Vec<TaskRecord>,
+    pub attention: Vec<AttentionRecord>,
+}
+
+// Serde reads a missing `Option` as `None`. With `deserialize_with`, it is an error:
+// an export always has every field, so a missing one means that the file is damaged.
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRecord {
+    pub id: i64,
+    pub title: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub link: Option<String>,
+    pub created_at: Timestamp,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub done_at: Option<Timestamp>,
+    pub in_progress: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttentionRecord {
+    #[serde(rename = "ref")]
+    pub item_ref: ItemRef,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub due: Option<Date>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub planned_for: Option<Date>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub attention_at: Option<Date>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub urgency: Option<Urgency>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub waiting_on: Option<String>,
+    pub last_touched: Timestamp,
+}
+
+impl AttentionRecord {
+    pub fn new(item_ref: ItemRef, attention: Attention) -> Self {
+        // Naming every field makes a new one a compile error here.
+        let Attention { due, planned_for, attention_at, urgency, waiting_on, last_touched } =
+            attention;
+        Self { item_ref, due, planned_for, attention_at, urgency, waiting_on, last_touched }
+    }
+
+    pub fn attention(&self) -> Attention {
+        Attention {
+            due: self.due,
+            planned_for: self.planned_for,
+            attention_at: self.attention_at,
+            urgency: self.urgency,
+            waiting_on: self.waiting_on.clone(),
+            last_touched: self.last_touched,
+        }
+    }
+}
+
+impl Backup {
+    pub fn new(
+        exported_at: Timestamp,
+        tasks: Vec<TaskRecord>,
+        attention: Vec<AttentionRecord>,
+    ) -> Self {
+        let donna_version = env!("CARGO_PKG_VERSION").into();
+        Self { format: FORMAT, donna_version, exported_at, tasks, attention }
+    }
+
+    /// Reads an export, and refuses one that is damaged or that this version can't read whole.
+    pub fn parse(text: &str) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Header {
+            format: u32,
+        }
+        // Read the format by itself, or a newer file would fail on its first new field.
+        let header: Header = serde_json::from_str(text).context("not a complete Donna export")?;
+        match header.format {
+            FORMAT => {}
+            newer if newer > FORMAT => {
+                bail!("the export is from a newer Donna (format {newer}, this one knows {FORMAT})")
+            }
+            unknown => bail!("the export has an unknown format: {unknown}"),
+        }
+        let backup: Self = serde_json::from_str(text).context("the export is damaged")?;
+        backup.check().context("the export is damaged")?;
+        Ok(backup)
+    }
+
+    /// Finds what the database would hide or accept in silence.
+    fn check(&self) -> Result<()> {
+        let mut tasks = HashSet::new();
+        for task in &self.tasks {
+            let item_ref = ItemRef::Task(task.id);
+            if task.id <= 0 {
+                bail!("{item_ref} is not a valid ref");
+            }
+            if !is_clean_line(&task.title) {
+                bail!("the title of {item_ref} is not one line of text");
+            }
+            if task.link.as_ref().is_some_and(|l| l.is_empty() || l.contains(char::is_control)) {
+                bail!("the link of {item_ref} is not one line of text");
+            }
+            if !tasks.insert(item_ref.to_string()) {
+                bail!("{item_ref} is there twice");
+            }
+        }
+        let mut attention = HashSet::new();
+        for record in &self.attention {
+            let item_ref = &record.item_ref;
+            if record.waiting_on.as_ref().is_some_and(|who| !is_clean_line(who)) {
+                bail!("what {item_ref} waits on is not one line of text");
+            }
+            if !tasks.contains(&item_ref.to_string()) {
+                bail!("{item_ref} has an attention record but no task");
+            }
+            if !attention.insert(item_ref.to_string()) {
+                bail!("{item_ref} has two attention records");
+            }
+        }
+        // A task without a record would never be listed.
+        if let Some(item_ref) = tasks.difference(&attention).min() {
+            bail!("{item_ref} has no attention record");
+        }
+        Ok(())
+    }
+}
+
+fn is_clean_line(text: &str) -> bool {
+    !text.is_empty() && one_line(text) == text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn sample() -> Value {
+        serde_json::from_str(include_str!("../tests/data/export-v1.json")).unwrap()
+    }
+
+    /// The error after `change` damages a good export.
+    fn error(change: impl FnOnce(&mut Value)) -> String {
+        let mut value = sample();
+        change(&mut value);
+        format!("{:#}", Backup::parse(&value.to_string()).unwrap_err())
+    }
+
+    fn remove(value: &mut Value, field: &str) {
+        value.as_object_mut().unwrap().remove(field).unwrap();
+    }
+
+    #[test]
+    fn refuses_formats_it_does_not_know() {
+        let newer = error(|v| {
+            v["format"] = json!(99);
+            v["projects"] = json!([]);
+        });
+        assert!(newer.contains("newer Donna (format 99"), "{newer}");
+        assert!(error(|v| v["format"] = json!(0)).contains("unknown format"));
+        assert!(error(|v| remove(v, "format")).contains("not a complete Donna export"));
+    }
+
+    #[test]
+    fn refuses_a_file_that_is_not_whole() {
+        let text = sample().to_string();
+        for text in ["", "[]", &text[..text.len() - 1]] {
+            let error = format!("{:#}", Backup::parse(text).unwrap_err());
+            assert!(error.contains("not a complete Donna export"), "{error}");
+        }
+    }
+
+    #[test]
+    fn refuses_missing_and_unknown_fields() {
+        for list in ["tasks", "attention"] {
+            let fields: Vec<_> = sample()[list][0].as_object().unwrap().keys().cloned().collect();
+            for field in fields {
+                let error = error(|v| remove(&mut v[list][0], &field));
+                assert!(error.contains(&format!("missing field `{field}`")), "{error}");
+            }
+            assert!(error(|v| v[list][0]["dew"] = json!(null)).contains("unknown field `dew`"));
+        }
+        assert!(error(|v| remove(v, "donna_version")).contains("missing field"));
+    }
+
+    #[test]
+    fn names_the_task_at_fault() {
+        let copy_first = |v: &mut Value, list: &str| {
+            let first = v[list][0].clone();
+            v[list].as_array_mut().unwrap().push(first);
+        };
+        let cases = [
+            (error(|v| v["tasks"][0]["id"] = json!(0)), "task:0 is not a valid ref"),
+            (error(|v| v["tasks"][0]["title"] = json!("")), "the title of task:1 "),
+            (error(|v| v["tasks"][0]["title"] = json!("a\nb")), "the title of task:1 "),
+            (error(|v| v["tasks"][0]["link"] = json!("a\u{1b}")), "the link of task:1 "),
+            (error(|v| v["attention"][0]["waiting_on"] = json!(" ")), "what task:1 waits on"),
+            (error(|v| copy_first(v, "tasks")), "task:1 is there twice"),
+            (error(|v| copy_first(v, "attention")), "task:1 has two attention records"),
+            (error(|v| _ = v["tasks"].as_array_mut().unwrap().remove(0)), "task:1 has an att"),
+            (error(|v| _ = v["attention"].as_array_mut().unwrap().remove(0)), "task:1 has no att"),
+        ];
+        for (error, expected) in cases {
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+    }
+}

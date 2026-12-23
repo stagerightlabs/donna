@@ -87,6 +87,14 @@ donna wait 3 "Sam"       # move it to WAITING
 - **Both take an item out of TODAY**, unless it is due today or overdue.
 - **`start`, `--today`, `--soon` and `--later` end a snooze or a wait.**
 
+## Back up, restore or wipe your tasks
+
+```bash
+donna export > ~/donna-$(date +%F-%H%M).json
+```
+
+See [Your Data](data.md) for how to restore a backup and how to delete everything.
+
 ## Use the tmux popups
 
 These keys come from Ryan's dotfiles, not from Donna.

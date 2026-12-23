@@ -7,6 +7,7 @@ use jiff::civil::Date;
 use jiff::{Timestamp, Unit, ZonedDateTime};
 use serde::Serialize;
 
+use crate::backup::Backup;
 use crate::dates::When;
 use crate::item::{Attention, Item, ItemRef, Progress, Urgency};
 use crate::paths::Paths;
@@ -208,6 +209,19 @@ impl App {
         Ok((self.show(item_ref)?, changed))
     }
 
+    /// Everything in the database, finished tasks too.
+    pub fn export(&self) -> Result<Backup> {
+        let (tasks, attention) = self.store.export()?;
+        Ok(Backup::new(to_second(&ZonedDateTime::now())?, tasks, attention))
+    }
+
+    /// Restores an export into an empty database, and returns the number of tasks.
+    pub fn import(&mut self, text: &str) -> Result<usize> {
+        let backup = Backup::parse(text)?;
+        self.store.import(&backup)?;
+        Ok(backup.tasks.len())
+    }
+
     /// The files that `open` can show for an item. Fails when there are none.
     pub fn files(&self, item_ref: &ItemRef) -> Result<Vec<PathBuf>> {
         let link = self.show(item_ref)?.item.link;
@@ -238,7 +252,7 @@ fn to_second(now: &ZonedDateTime) -> Result<Timestamp> {
 }
 
 /// Keeps line breaks and terminal escape codes out of the lists that print a title.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let text = text.replace(char::is_control, " ");
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

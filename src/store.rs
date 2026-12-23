@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
+use crate::backup::{AttentionRecord, Backup, TaskRecord};
 use crate::item::{Attention, Item, ItemRef, Progress, Urgency};
 
 /// Migration N takes the database from version N to N + 1. Only add to the end.
@@ -151,6 +152,73 @@ impl Store {
         tx.commit()?;
         Ok(changed == 1)
     }
+
+    /// Every task and attention record, as they are at one moment.
+    pub fn export(&self) -> Result<(Vec<TaskRecord>, Vec<AttentionRecord>)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let tasks = tx
+            .prepare(
+                "SELECT id, title, link, created_at, done_at, in_progress FROM tasks ORDER BY id",
+            )?
+            .query_map([], |row| {
+                Ok(TaskRecord {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    link: row.get(2)?,
+                    created_at: parse(row, 3, str::parse)?,
+                    done_at: parse_optional(row, 4, str::parse)?,
+                    in_progress: row.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        // The length puts task:2 before task:10.
+        let attention = tx
+            .prepare(
+                "SELECT ref, due, planned_for, attention_at, urgency, waiting_on, last_touched
+                 FROM attention ORDER BY length(ref), ref",
+            )?
+            .query_map([], |row| {
+                Ok(AttentionRecord::new(parse(row, 0, str::parse)?, read_attention(row, 1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok((tasks, attention))
+    }
+
+    /// Fills an empty database, or changes nothing. Expects a backup that was checked.
+    pub fn import(&mut self, backup: &Backup) -> Result<()> {
+        let path = self.conn.path().unwrap_or_default().to_owned();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let used: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tasks) OR EXISTS (SELECT 1 FROM attention)",
+            [],
+            |row| row.get(0),
+        )?;
+        if used {
+            bail!(
+                "import needs an empty database, and {path} has tasks. \
+                 Move it away first, with its -wal and -shm files."
+            );
+        }
+        for task in &backup.tasks {
+            tx.execute(
+                "INSERT INTO tasks (id, title, link, created_at, done_at, in_progress)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    task.id,
+                    task.title,
+                    task.link,
+                    task.created_at.to_string(),
+                    task.done_at.map(|time| time.to_string()),
+                    task.in_progress,
+                ],
+            )?;
+        }
+        for record in &backup.attention {
+            save_attention(&tx, &record.item_ref, &record.attention())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 /// SQLite can skip the busy timeout when it changes the journal mode, so retry here.
@@ -224,14 +292,19 @@ fn read_task(row: &Row) -> rusqlite::Result<Item> {
         created_at: parse(row, 3, str::parse)?,
         done_at: parse_optional(row, 4, str::parse)?,
         progress: if row.get(5)? { Progress::InProgress } else { Progress::NotStarted },
-        attention: Attention {
-            due: parse_optional(row, 6, str::parse)?,
-            planned_for: parse_optional(row, 7, str::parse)?,
-            attention_at: parse_optional(row, 8, str::parse)?,
-            urgency: parse_optional(row, 9, |text| Urgency::from_str(text, false))?,
-            waiting_on: row.get(10)?,
-            last_touched: parse(row, 11, str::parse)?,
-        },
+        attention: read_attention(row, 6)?,
+    })
+}
+
+/// Reads the columns from `due` to `last_touched`. `due` is column `first`.
+fn read_attention(row: &Row, first: usize) -> rusqlite::Result<Attention> {
+    Ok(Attention {
+        due: parse_optional(row, first, str::parse)?,
+        planned_for: parse_optional(row, first + 1, str::parse)?,
+        attention_at: parse_optional(row, first + 2, str::parse)?,
+        urgency: parse_optional(row, first + 3, |text| Urgency::from_str(text, false))?,
+        waiting_on: row.get(first + 4)?,
+        last_touched: parse(row, first + 5, str::parse)?,
     })
 }
 
@@ -377,6 +450,52 @@ mod tests {
         let mut soon = Attention::new(at("2026-01-06T12:00:00Z"));
         soon.urgency = Some(Urgency::Soon);
         assert_eq!(items[1].attention, soon);
+    }
+
+    #[test]
+    fn an_export_restores_every_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = jiff::ZonedDateTime::now();
+        crate::fixtures::write(&dir.path().join("old"), 1, 40, &now).unwrap();
+        let old = Store::open(&dir.path().join("old/donna.db")).unwrap();
+        let (tasks, attention) = old.export().unwrap();
+        let backup = Backup::new(now.timestamp(), tasks, attention);
+        assert_eq!((backup.tasks.len(), backup.attention.len()), (40, 40));
+
+        let text = serde_json::to_string(&backup).unwrap();
+        let mut new = Store::open(&dir.path().join("new.db")).unwrap();
+        new.import(&Backup::parse(&text).unwrap()).unwrap();
+        for id in 1..=40 {
+            let item_ref = ItemRef::Task(id);
+            assert_eq!(
+                new.task(&item_ref).unwrap().unwrap(),
+                old.task(&item_ref).unwrap().unwrap()
+            );
+        }
+        let created = now.timestamp();
+        let next = new.add_task("next", None, created, &Attention::new(created)).unwrap();
+        assert_eq!(next.item_ref, ItemRef::Task(41));
+    }
+
+    #[test]
+    fn an_import_needs_an_empty_database_and_saves_all_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("donna.db")).unwrap();
+        let mut backup = Backup::parse(include_str!("../tests/data/export-v1.json")).unwrap();
+
+        // `parse` refuses this one, so it fails here only on the last task.
+        let good = backup.clone();
+        backup.tasks.push(backup.tasks[0].clone());
+        assert!(store.import(&backup).is_err());
+        assert_eq!(store.export().unwrap(), (vec![], vec![]));
+
+        let created = at("2026-01-02T03:04:05Z");
+        let task = store.add_task("done", None, created, &Attention::new(created)).unwrap();
+        store.finish_task(&task.item_ref, created).unwrap();
+        let before = store.export().unwrap();
+        let error = store.import(&good).unwrap_err().to_string();
+        assert!(error.contains("donna.db has tasks"), "{error}");
+        assert_eq!(store.export().unwrap(), before);
     }
 
     #[test]
