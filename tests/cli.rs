@@ -324,9 +324,9 @@ fn today_shows_what_was_finished_today() {
 }
 
 #[test]
-fn list_done_groups_finished_tasks_by_day() {
+fn history_groups_finished_tasks_by_day() {
     let donna = Donna::new();
-    assert_eq!(donna.text(&["list", "--done", "--all"], 0).0, "  Nothing is finished.\n");
+    assert_eq!(donna.text(&["history", "--all"], 0).0, "  Nothing is finished.\n");
     for (id, days) in [(1, 0), (2, 1), (3, 6), (4, 7)] {
         donna.json(&["add", &format!("Task {id}"), "-p", if id == 2 { "home" } else { "garden" }]);
         donna.json(&["done", &id.to_string()]);
@@ -334,7 +334,7 @@ fn list_done_groups_finished_tasks_by_day() {
     }
     donna.json(&["add", "Still open"]);
 
-    let text = donna.text(&["list", "--done"], 0).0;
+    let text = donna.text(&["history"], 0).0;
     let start = "  DONE TODAY  1\n\n  1.  garden: Task 1\n\n\n  \
                  DONE YESTERDAY  1\n\n  2.  home: Task 2\n\n\n  DONE ";
     assert!(text.starts_with(start), "{text}");
@@ -346,11 +346,11 @@ fn list_done_groups_finished_tasks_by_day() {
         let items = list["items"].as_array().unwrap().iter();
         items.map(|item| item["ref"].as_str().unwrap().to_owned()).collect()
     };
-    assert_eq!(refs(&["list", "--done"]), ["task:1", "task:2", "task:3"]);
-    assert_eq!(refs(&["list", "--done", "--all"]), ["task:1", "task:2", "task:3", "task:4"]);
-    assert_eq!(refs(&["list", "--done", "-p", "home"]), ["task:2"]);
+    assert_eq!(refs(&["history"]), ["task:1", "task:2", "task:3"]);
+    assert_eq!(refs(&["history", "--all"]), ["task:1", "task:2", "task:3", "task:4"]);
+    assert_eq!(refs(&["history", "-p", "home"]), ["task:2"]);
     finish_days_ago(&donna, 2, 20);
-    let text = donna.text(&["list", "--done", "-p", "home"], 0).0;
+    let text = donna.text(&["history", "-p", "home"], 0).0;
     assert_eq!(text, "  Nothing was finished in the last 7 days in home.\n\n  1 older\n");
 }
 

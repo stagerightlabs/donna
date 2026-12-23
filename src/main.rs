@@ -19,7 +19,7 @@ use donna::viewer;
 use donna::walk::walk;
 use serde_json::json;
 
-/// How far back `list --done` goes, with today as the first day.
+/// How far back `history` goes, with today as the first day.
 const HISTORY_DAYS: i32 = 7;
 
 /// What needs attention now, and why.
@@ -97,9 +97,14 @@ enum Command {
         /// Print the later and snoozed items too
         #[arg(long)]
         all: bool,
-        /// List what was finished in the last 7 days, or ever with --all
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// List what was finished in the last 7 days, grouped by day
+    History {
+        /// Go back to the first finished task
         #[arg(long)]
-        done: bool,
+        all: bool,
         #[command(flatten)]
         scope: Scope,
     },
@@ -240,13 +245,13 @@ fn scope(cli: &mut Cli) -> Option<Project> {
         Some(
             Command::Today { scope }
             | Command::List { scope, .. }
+            | Command::History { scope, .. }
             | Command::Day { scope }
             | Command::Triage { scope },
         ) => scope.project.take(),
         Some(Command::Move { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
-            let message =
-                "before a command, --project works only with today, list, day, triage and move";
+            let message = "before a command, --project works only with today, list, history, day, triage and move";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
         Some(_) => None,
@@ -290,7 +295,7 @@ fn run(mut cli: Cli) -> Result<()> {
             write_result(&mut out, text, "Added", &entry)?;
         }
         Command::Today { .. } => write_today(&mut out, &app, project, cli.json, style)?,
-        Command::List { all, done: true, .. } => {
+        Command::History { all, .. } => {
             write_history(&mut out, &app, project, all, cli.json, style)?
         }
         Command::List { all, .. } => match project {

@@ -32,13 +32,13 @@ In a terminal, long titles are cut to fit. A pipe or a file gets whole titles an
 ## See what you finished
 
 ```bash
-donna list --done          # the last 7 days
-donna list --done --all    # everything
+donna history          # the last 7 days
+donna history --all    # everything
 ```
 
 `donna` also has a DONE section with the tasks that you finished today. It is not there when there are none.
 
-`donna list --done` groups finished tasks by day, with the newest first. The 7 days include today, and older tasks are only counted. `donna` and `donna list --done` both take `-p` for one project. Deleted tasks are not listed.
+`donna history` groups finished tasks by day, with the newest first. The 7 days include today, and older tasks are only counted. `donna` and `donna history` both take `-p` for one project. Deleted tasks are not listed.
 
 ## Add work
 
@@ -119,7 +119,7 @@ donna list -p relay                    # everything open in one project
 donna projects                         # every project with open tasks
 ```
 
-`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `day` and `triage`.
+`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `history`, `day` and `triage`.
 
 A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
 
