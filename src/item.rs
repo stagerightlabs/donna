@@ -9,7 +9,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The key of an item, such as `task:12`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ItemRef {
     Task(i64),
 }
@@ -36,6 +36,12 @@ impl FromStr for ItemRef {
 
     /// Accepts `task:12`, or `12` as a short form.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.parse::<Place>().is_ok() {
+            return Err(format!(
+                "{text} is a place in the order, not a task. \
+                 Use the number at the start of the row."
+            ));
+        }
         let digits = text.strip_prefix("task:").unwrap_or(text);
         match digits.parse::<i64>() {
             Ok(id) if id > 0 && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(Self::Task(id)),
@@ -78,6 +84,30 @@ pub enum Progress {
     NotStarted,
     InProgress,
     InQa,
+}
+
+/// A place in the order of a list, such as `p1` for the first one. It never names an item,
+/// because the item in a place changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place(pub usize);
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "P{}", self.0)
+    }
+}
+
+impl FromStr for Place {
+    type Err = String;
+
+    /// The `p` is required, so a place can't be mixed up with a ref.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let digits = text.strip_prefix(['p', 'P']).unwrap_or_default();
+        match digits.parse() {
+            Ok(place) if place > 0 && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(Self(place)),
+            _ => Err("expected a place such as p1".into()),
+        }
+    }
 }
 
 /// The name of a project, in lowercase. A project exists while an item has it.
@@ -133,6 +163,10 @@ pub struct Attention {
     pub waiting_on: Option<String>,
     pub project: Option<Project>,
     pub last_touched: Timestamp,
+    /// The place in the one order that all open items share. A finished item has none.
+    /// Lists number their own items from 1, so this number means nothing to a reader.
+    #[serde(skip)]
+    pub position: Option<i64>,
 }
 
 impl Attention {
@@ -146,6 +180,7 @@ impl Attention {
             waiting_on: None,
             project: None,
             last_touched,
+            position: None,
         }
     }
 }
@@ -178,6 +213,16 @@ mod tests {
         for text in ["", "two words", "2nd", "-a", "a:b", "a\u{1b}", &"a".repeat(21)] {
             assert!(text.parse::<Project>().is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_place_is_never_a_ref() {
+        assert_eq!("p1".parse(), Ok(Place(1)));
+        assert_eq!("P12".parse(), Ok(Place(12)));
+        for text in ["", "p", "p0", "1", "p-1", "p+1", "pp1", "p1x"] {
+            assert!(text.parse::<Place>().is_err(), "{text:?}");
+        }
+        assert!("p1".parse::<ItemRef>().unwrap_err().contains("not a task"));
     }
 
     #[test]

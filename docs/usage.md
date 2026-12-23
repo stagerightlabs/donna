@@ -9,7 +9,7 @@ donna          # only what needs attention today
 donna list     # everything open, in groups
 ```
 
-Each item is in the first group that fits. The number beside it is what you type in other commands. A reason is printed on the right when the group does not already say it.
+Each item is in the first group that fits. The number with a period, such as `19.`, is what you type in other commands. `P1`, `P2` and so on are the order to do things in, which [you choose](#put-tasks-in-order). A reason is printed on the right when the group does not already say it.
 
 | Group | Holds |
 | --- | --- |
@@ -46,6 +46,23 @@ A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a dat
 
 Every item has a ref, such as `task:3`. Lists print it as `3`, and you can type either form.
 
+## Put tasks in order
+
+```bash
+donna move 27 p1             # do task 27 first today
+donna move 27 p2 -p relay    # make it second in a project
+```
+
+TODAY is numbered from `P1`. So is the list of one project, `donna list -p relay`. When you finish P1, the next task becomes P1.
+
+- **There is one order for all tasks.** TODAY and each project show their part of it. When you move a task in TODAY, its project changes to match.
+- **Only you change the order.** A new task goes to the bottom. A deadline does not move a task in TODAY, but an overdue one has a red note.
+- **A task keeps its place when it changes group.** Tasks that you put in order in a project arrive in TODAY in that order.
+- **In a project, waiting and snoozed tasks have no number**, because you can't work on them yet. They go back to their old place when they return.
+- **`p1` is a place, not a task.** Only `move` accepts it, because the task in a place changes.
+
+`donna -p relay` shows the project's numbers, so some can be missing: P2 may not be planned for today.
+
 ## Projects
 
 ```bash
@@ -53,9 +70,11 @@ donna add "Refresh the UI" -p relay    # add a task to a project
 donna set 3 -p relay                   # move a task
 donna set 3 --no-project               # take it out again
 donna -p relay                         # what needs attention today, in one project
-donna list -p relay                    # also for today and triage
+donna list -p relay                    # everything open in one project
 donna projects                         # every project with open tasks
 ```
+
+`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today` and `triage`.
 
 A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
 

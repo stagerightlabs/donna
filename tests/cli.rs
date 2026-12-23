@@ -41,7 +41,7 @@ fn a_task_goes_from_added_to_done() {
     assert_eq!(added["link"], "ENG-245");
     donna.json(&["add", "Buy milk"]);
 
-    let expected = "  NEW  2\n\n    1   Call the printer  ENG-245\n    2   Buy milk\n";
+    let expected = "  NEW  2\n\n  1.  Call the printer  ENG-245\n  2.  Buy milk\n";
     assert_eq!(donna.text(&["list"], 0).0, expected);
     assert_eq!(donna.json(&["show", "1"]), added);
     assert!(donna.text(&["show", "task:1"], 0).0.contains("Link     ENG-245"));
@@ -94,6 +94,10 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["set", "1", "--today", "--soon"],
         &["add", "Two", "--soon", "--later"],
         &["next"],
+        &["done", "p1"],
+        &["move", "1", "1"],
+        &["move", "p1", "p2"],
+        &["move", "1", "p0"],
         &["add", "Two", "-p", "two words"],
         &["set", "1", "-p", "home", "--no-project"],
         &["-p", "home", "add", "Two"],
@@ -122,15 +126,15 @@ fn a_deadline_beats_a_snooze() {
     let snoozed = donna.json(&["snooze", "1", "3d"]);
     assert_eq!(snoozed["group"], "soon");
     assert!(snoozed["attention_at"].is_string());
-    assert_eq!(donna.text(&["list"], 0).0, "  SOON  1\n\n    1   Pay rent   due tomorrow\n");
+    assert_eq!(donna.text(&["list"], 0).0, "  SOON  1\n\n  1.  Pay rent   due tomorrow\n");
     donna.json(&["set", "1", "--due", "today"]);
-    assert_eq!(donna.text(&[], 0).0, "  TODAY  1\n\n    1   Pay rent   due today\n");
+    assert_eq!(donna.text(&[], 0).0, "  TODAY  1\n\n  1.  P1  Pay rent   due today\n");
     assert_eq!(donna.json(&["today"]), donna.json(&[]));
 
     donna.json(&["set", "1", "--no-due"]);
     assert_eq!(donna.text(&["list"], 0).0, "  1 snoozed\n");
     let all = donna.text(&["list", "--all"], 0).0;
-    assert_eq!(all, "  SNOOZED  1\n\n    1   Pay rent   for 3 days\n");
+    assert_eq!(all, "  SNOOZED  1\n\n  1.  Pay rent   for 3 days\n");
     assert_eq!(donna.json(&["list", "--all"])["items"][0]["group"], "snoozed");
     assert!(donna.json(&["list"])["items"].as_array().unwrap().is_empty());
     assert_eq!(donna.json(&["show", "1"])["group"], "snoozed");
@@ -220,27 +224,27 @@ fn list_prints_groups_in_order_and_counts_later() {
     let expected = [
         "  TODAY  2",
         "",
-        "    5   Late     ",
-        "    4   Today       due today",
+        "  4.  P1  Today       due today",
+        "  5.  P2  Late     ",
         "",
         "",
         "  SOON  1",
         "",
-        "    3   This week   due in 5 days",
+        "  3.      This week   due in 5 days",
         "",
         "",
         "  NEW  1",
         "",
-        "    2   Untriaged",
+        "  2.      Untriaged",
         "",
         "",
         "  1 later",
     ];
     assert_eq!(lines, expected);
     let all = donna.text(&["list", "--all"], 0).0;
-    assert!(all.ends_with("  LATER  1\n\n    1   Someday     due in 60 days\n"), "{all}");
+    assert!(all.ends_with("  LATER  1\n\n  1.      Someday     due in 60 days\n"), "{all}");
     let today = donna.text(&["today"], 0).0;
-    assert!(today.ends_with("due today\n\n\n  1 soon · 1 new · 1 later\n"), "{today}");
+    assert!(today.ends_with("days\n\n\n  1 soon · 1 new · 1 later\n"), "{today}");
     let items = donna.json(&["list"])["items"].clone();
     assert_eq!(items.as_array().unwrap().len(), 5);
     assert_eq!(items[4]["reason"], "due in 60 days");
@@ -343,11 +347,11 @@ fn a_project_limits_a_list() {
     assert_eq!((&plain["title"], &plain["project"]), (&"Reminder: call Sam".into(), &Value::Null));
     donna.json(&["add", "Iron the cloth", "-p", "home"]);
 
-    let expected = "  Project  garden\n\n  TODAY  1\n\n    1   Oil the gate\n\n\n  1 soon\n";
+    let expected = "  Project  garden\n\n  TODAY  1\n\n  1.  P1  Oil the gate\n\n\n  1 soon\n";
     for args in [&["-p", "garden"][..], &["today", "-p", "GARDEN"], &["-p", "garden", "today"]] {
         assert_eq!(donna.text(args, 0).0, expected, "{args:?}");
     }
-    assert!(donna.text(&[], 0).0.contains("    1   garden: Oil the gate\n"));
+    assert!(donna.text(&[], 0).0.contains("  1.  P1  garden: Oil the gate\n"));
     let list = donna.json(&["list", "-p", "garden"]);
     assert_eq!(list["items"].as_array().unwrap().len(), 2);
     assert_eq!(donna.json(&["-p", "garden", "list"]), list);
@@ -402,4 +406,88 @@ fn projects_are_counted_by_name() {
     assert_eq!(json["no_project"], 1);
     let garden = serde_json::json!({ "project": "garden", "open": 2, "today": 1 });
     assert_eq!(json["projects"][0], garden);
+}
+
+/// The refs and numbers of a list, such as `3:P1`.
+fn order(donna: &Donna, args: &[&str]) -> Vec<String> {
+    let list = donna.json(args);
+    let items = list["items"].as_array().unwrap().iter();
+    let label = |item: &Value| {
+        let id = item["ref"].as_str().unwrap().strip_prefix("task:").unwrap().to_owned();
+        item["priority"].as_u64().map_or(id.clone(), |number| format!("{id}:P{number}"))
+    };
+    items.map(label).collect()
+}
+
+#[test]
+fn moving_an_item_changes_one_shared_order() {
+    let donna = Donna::new();
+    for (title, project) in [("a", "garden"), ("b", "home"), ("c", "garden"), ("d", "garden")] {
+        donna.json(&["add", title, "-p", project, "--today"]);
+    }
+    donna.json(&["set", "3", "--soon"]);
+    let garden = ["list", "-p", "garden"];
+    assert_eq!(order(&donna, &["today"]), ["1:P1", "2:P2", "4:P3"]);
+    assert_eq!(order(&donna, &garden), ["1:P1", "3:P2", "4:P3"]);
+    assert_eq!(order(&donna, &["today", "-p", "garden"]), ["1:P1", "4:P3"]);
+
+    assert_eq!(order(&donna, &["move", "4", "p1"]), ["4:P1", "1:P2", "2:P3"]);
+    assert_eq!(order(&donna, &garden), ["4:P1", "1:P2", "3:P3"]);
+    assert_eq!(order(&donna, &["move", "4", "P2"]), ["1:P1", "4:P2", "2:P3"]);
+    assert_eq!(order(&donna, &["move", "4", "p2"]), ["1:P1", "4:P2", "2:P3"]);
+    assert_eq!(order(&donna, &["move", "1", "p99"]), ["4:P1", "2:P2", "1:P3"]);
+    let moved = order(&donna, &["move", "3", "p1", "-p", "garden"]);
+    assert_eq!(moved, ["3:P1", "4:P2", "1:P3"]);
+    assert_eq!(order(&donna, &["-p", "garden", "move", "3", "p3"]), ["4:P1", "1:P2", "3:P3"]);
+    assert_eq!(order(&donna, &["today"]), ["4:P1", "2:P2", "1:P3"]);
+
+    // It keeps its place when it joins TODAY, and a new deadline moves nothing.
+    donna.json(&["move", "3", "p1", "-p", "garden"]);
+    donna.json(&["set", "3", "--today"]);
+    donna.json(&["set", "1", "--due", "2026-01-01"]);
+    assert_eq!(order(&donna, &["today"]), ["3:P1", "4:P2", "2:P3", "1:P4"]);
+    donna.json(&["done", "3"]);
+    assert_eq!(order(&donna, &["today"]), ["4:P1", "2:P2", "1:P3"]);
+    donna.json(&["add", "e", "--today", "--due", "2026-01-01"]);
+    assert_eq!(order(&donna, &["today"]), ["4:P1", "2:P2", "1:P3", "5:P4"]);
+}
+
+#[test]
+fn items_that_cannot_be_worked_on_lose_their_number_but_not_their_place() {
+    let donna = Donna::new();
+    for title in ["a", "b", "c", "d"] {
+        donna.json(&["add", title, "-p", "garden"]);
+    }
+    donna.json(&["wait", "1", "Sam"]);
+    donna.json(&["snooze", "2"]);
+    assert_eq!(order(&donna, &["list", "-p", "garden"]), ["3:P1", "4:P2", "1"]);
+    assert_eq!(order(&donna, &["list", "-p", "garden", "--all"]), ["3:P1", "4:P2", "1", "2"]);
+    for (args, expected) in [
+        (&["move", "3", "p1"][..], "donna set 3 --today"),
+        (&["move", "1", "p1", "-p", "garden"], "while it is waiting on Sam"),
+        (&["move", "2", "p1", "-p", "garden"], "donna start 2"),
+        (&["move", "9", "p1"], "does not exist"),
+        (&["done", "p1"], "Use the number at the start of the row"),
+    ] {
+        let code = if args[0] == "done" { 2 } else { 1 };
+        let error = donna.text(args, code).1;
+        assert!(error.contains(expected), "{args:?}: {error}");
+    }
+    donna.json(&["add", "e", "-p", "home"]);
+    let error = donna.text(&["move", "5", "p1", "-p", "garden"], 1).1;
+    assert!(error.contains("donna set 5 -p garden"), "{error}");
+
+    donna.json(&["start", "1"]);
+    donna.json(&["start", "2"]);
+    assert_eq!(order(&donna, &["list", "-p", "garden"]), ["1:P1", "2:P2", "3:P3", "4:P4"]);
+}
+
+#[test]
+fn moving_an_item_does_not_touch_it() {
+    let donna = Donna::new();
+    donna.json(&["add", "a", "-p", "garden", "--soon"]);
+    donna.json(&["add", "b", "-p", "garden"]);
+    set_attention(&donna, "last_touched = '2026-01-01T12:00:00Z'");
+    donna.json(&["move", "1", "p2", "-p", "garden"]);
+    assert_eq!(donna.json(&["show", "1"])["group"], "stale");
 }

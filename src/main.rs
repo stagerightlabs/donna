@@ -8,7 +8,7 @@ use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
 use donna::app::{App, Choice, Due, Entry, Filing};
 use donna::config::Config;
 use donna::dates::{DEFAULT_SNOOZE, When};
-use donna::item::{ItemRef, Project};
+use donna::item::{ItemRef, Place, Project};
 use donna::paths::Paths;
 use donna::print;
 use donna::style::Style;
@@ -95,6 +95,16 @@ enum Command {
         all: bool,
         #[command(flatten)]
         scope: Scope,
+    },
+    /// Move an item to a place in TODAY, or in a project
+    Move {
+        #[arg(value_name = "REF")]
+        item_ref: ItemRef,
+        /// The new place: p1 is the first
+        place: Place,
+        /// Move it in the list of this project
+        #[arg(short, long, value_name = "NAME")]
+        project: Option<Project>,
     },
     /// List the projects that have open tasks
     Projects {
@@ -196,8 +206,10 @@ fn scope(cli: &mut Cli) -> Option<Project> {
         Some(
             Command::Today { scope } | Command::List { scope, .. } | Command::Triage { scope },
         ) => scope.project.take(),
+        Some(Command::Move { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
-            let message = "before a command, --project works only with today, list and triage";
+            let message =
+                "before a command, --project works only with today, list, triage and move";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
         Some(_) => None,
@@ -235,33 +247,17 @@ fn run(mut cli: Cli) -> Result<()> {
             let entry = app.add(&title, link.as_deref(), due, flags.choice(), project)?;
             write_result(&mut out, text, "Added", &entry)?;
         }
-        Command::Today { .. } => {
-            if cli.json {
-                writeln!(out, "{}", json!({ "items": app.today(project)? }))?;
-                return Ok(());
-            }
-            // The other groups are counted below the ones that need attention.
-            let entries = app.list(project)?;
-            let is_today = |group| group == Group::Today;
-            if !entries.iter().any(|entry| entry.group().is_some_and(is_today)) {
-                writeln!(out, "  Nothing is planned for today{}.", print::scope(project))?;
-                if !entries.is_empty() {
-                    writeln!(out)?;
-                }
-            }
-            print::groups(&mut out, &entries, is_today, project, style)?;
-        }
-        Command::List { all, .. } => {
-            let mut entries = app.list(project)?;
-            if cli.json {
-                // JSON has no counts, so it leaves out only what is hidden on purpose.
-                entries.retain(|entry| all || entry.group() != Some(Group::Snoozed));
-                writeln!(out, "{}", json!({ "items": entries }))?;
-            } else if entries.is_empty() {
-                writeln!(out, "  Nothing is open{}.", print::scope(project))?;
-            } else {
-                let shown = |group| all || !matches!(group, Group::Later | Group::Snoozed);
-                print::groups(&mut out, &entries, shown, project, style)?;
+        Command::Today { .. } => write_today(&mut out, &app, project, cli.json, style)?,
+        Command::List { all, .. } => match project {
+            Some(project) => write_project(&mut out, &app, project, all, cli.json, style)?,
+            None => write_list(&mut out, &app, all, cli.json, style)?,
+        },
+        Command::Move { item_ref, place, .. } => {
+            app.move_to(&item_ref, place, project)?;
+            // The numbers of other items change too, so show the whole list.
+            match project {
+                Some(project) => write_project(&mut out, &app, project, false, cli.json, style)?,
+                None => write_today(&mut out, &app, None, cli.json, style)?,
             }
         }
         Command::Projects { all } => {
@@ -331,6 +327,65 @@ fn run(mut cli: Cli) -> Result<()> {
                 writeln!(out, "Imported {count} {}", if count == 1 { "task" } else { "tasks" })?;
             }
         }
+    }
+    Ok(())
+}
+
+fn write_today(
+    out: &mut impl Write,
+    app: &App,
+    project: Option<&Project>,
+    json: bool,
+    style: Style,
+) -> Result<()> {
+    if json {
+        writeln!(out, "{}", json!({ "items": app.today(project)? }))?;
+        return Ok(());
+    }
+    // The other groups are counted below the ones that need attention.
+    let entries = app.list(project)?;
+    let is_today = |group| group == Group::Today;
+    if !entries.iter().any(|entry| entry.group().is_some_and(is_today)) {
+        writeln!(out, "  Nothing is planned for today{}.", print::scope(project))?;
+        if !entries.is_empty() {
+            writeln!(out)?;
+        }
+    }
+    print::groups(out, &entries, is_today, project, style)?;
+    Ok(())
+}
+
+fn write_list(out: &mut impl Write, app: &App, all: bool, json: bool, style: Style) -> Result<()> {
+    let mut entries = app.list(None)?;
+    if json {
+        // JSON has no counts, so it leaves out only what is hidden on purpose.
+        entries.retain(|entry| all || entry.group() != Some(Group::Snoozed));
+        writeln!(out, "{}", json!({ "items": entries }))?;
+    } else if entries.is_empty() {
+        writeln!(out, "  Nothing is open.")?;
+    } else {
+        let shown = |group| all || !matches!(group, Group::Later | Group::Snoozed);
+        print::groups(out, &entries, shown, None, style)?;
+    }
+    Ok(())
+}
+
+fn write_project(
+    out: &mut impl Write,
+    app: &App,
+    project: &Project,
+    all: bool,
+    json: bool,
+    style: Style,
+) -> Result<()> {
+    let mut entries = app.project_list(project)?;
+    if json {
+        entries.retain(|entry| all || entry.group() != Some(Group::Snoozed));
+        writeln!(out, "{}", json!({ "items": entries }))?;
+    } else if entries.is_empty() {
+        writeln!(out, "  Nothing is open{}.", print::scope(Some(project)))?;
+    } else {
+        print::project(out, &entries, project, all, style)?;
     }
     Ok(())
 }

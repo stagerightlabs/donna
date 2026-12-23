@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::backup::Backup;
 use crate::dates::When;
-use crate::item::{Attention, Item, ItemRef, Progress, Project, Urgency};
+use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
 use crate::paths::Paths;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
@@ -22,16 +22,30 @@ pub struct Entry {
     pub item: Item,
     #[serde(flatten)]
     pub verdict: Option<Verdict>,
+    /// The place in the list that was asked for, from 1. See `has_place`.
+    pub priority: Option<usize>,
 }
 
 impl Entry {
     fn new(item: Item, now: &ZonedDateTime) -> Self {
         let verdict = item.done_at.is_none().then(|| classify(&item, now));
-        Self { item, verdict }
+        Self { item, verdict, priority: None }
     }
 
     pub fn group(&self) -> Option<Group> {
         self.verdict.as_ref().map(|verdict| verdict.group)
+    }
+
+    /// Whether the item is numbered in TODAY, or in a project when there is one.
+    /// In a project, an item that waits or is snoozed can't be worked on, so it has no number.
+    fn has_place(&self, project: Option<&Project>) -> bool {
+        match project {
+            None => self.group() == Some(Group::Today),
+            Some(_) => {
+                self.item.attention.project.as_ref() == project
+                    && !matches!(self.group(), Some(Group::Waiting | Group::Snoozed))
+            }
+        }
     }
 }
 
@@ -128,9 +142,10 @@ impl App {
         Ok(Entry::new(item, &now))
     }
 
-    /// Every open item, snoozed ones too, by group, then deadline, then age.
-    /// With a project, only its items. Fails when no item ever had that project.
-    pub fn list(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
+    /// Every open item in the shared order, snoozed ones too, with the numbers of TODAY.
+    /// With a project, only its items, with their numbers in the project.
+    /// Fails when no item ever had that project.
+    fn in_order(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
         if let Some(project) = project {
             self.check_exists(project)?;
         }
@@ -138,12 +153,69 @@ impl App {
         let mut items = self.store.open_tasks()?;
         items.retain(|item| project.is_none() || item.attention.project.as_ref() == project);
         let mut entries: Vec<_> = items.into_iter().map(|item| Entry::new(item, &now)).collect();
-        // The sort is stable, and the store returns the oldest first.
-        entries.sort_by_key(|entry| {
-            let due = entry.item.attention.due;
-            (entry.group(), due.is_none(), due)
+        let numbered = entries.iter_mut().filter(|entry| entry.has_place(project));
+        for (entry, number) in numbered.zip(1..) {
+            entry.priority = Some(number);
+        }
+        Ok(entries)
+    }
+
+    /// Every open item by group. TODAY is in the shared order, and the other groups are
+    /// by deadline, then age.
+    pub fn list(&self, project: Option<&Project>) -> Result<Vec<Entry>> {
+        let mut entries = self.in_order(project)?;
+        entries.sort_by_key(|Entry { item, verdict, .. }| {
+            let group = verdict.as_ref().map(|verdict| verdict.group);
+            let place = item.attention.position.filter(|_| group == Some(Group::Today));
+            let due = item.attention.due;
+            (group, place, due.is_none(), due, item.item_ref.clone())
         });
         Ok(entries)
+    }
+
+    /// The open items of one project in the shared order: the numbered ones, then the ones
+    /// that wait, then the snoozed ones.
+    pub fn project_list(&self, project: &Project) -> Result<Vec<Entry>> {
+        let mut entries = self.in_order(Some(project))?;
+        // The sort is stable, so each part stays in order.
+        entries.sort_by_key(|entry| match entry.group() {
+            Some(Group::Waiting) => 1,
+            Some(Group::Snoozed) => 2,
+            _ => 0,
+        });
+        Ok(entries)
+    }
+
+    /// Moves an item to a place in TODAY, or in a project. The other items keep their order.
+    /// This is not a decision about when to do the item, so it does not touch it.
+    pub fn move_to(
+        &mut self,
+        item_ref: &ItemRef,
+        place: Place,
+        project: Option<&Project>,
+    ) -> Result<()> {
+        if let Some(project) = project {
+            self.check_exists(project)?;
+        }
+        if self.show(item_ref)?.item.done_at.is_some() {
+            bail!("{item_ref} is already done");
+        }
+        let now = ZonedDateTime::now();
+        self.store.reorder(|items| {
+            let mut entries: Vec<_> =
+                items.into_iter().map(|item| Entry::new(item, &now)).collect();
+            let from = entries.iter().position(|entry| entry.item.item_ref == *item_ref);
+            let from = from.with_context(|| missing(item_ref))?;
+            if !entries[from].has_place(project) {
+                bail!(no_place(&entries[from], project));
+            }
+            let entry = entries.remove(from);
+            let mut places = (0..entries.len()).filter(|i| entries[*i].has_place(project));
+            let last = places.clone().next_back();
+            let to = places.nth(place.0 - 1).or(last.map(|last| last + 1)).unwrap_or(from);
+            entries.insert(to, entry);
+            Ok(entries.into_iter().map(|entry| entry.item.item_ref).collect())
+        })
     }
 
     /// Counts the open items of each project. With `all`, finished projects count zero.
@@ -338,6 +410,22 @@ fn linked_file(link: &str) -> Option<PathBuf> {
     };
     // A relative path would depend on the folder where the command runs.
     (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+/// Says why an item can't be moved, and what to do about it.
+fn no_place(entry: &Entry, project: Option<&Project>) -> String {
+    let (item_ref, id) = (&entry.item.item_ref, entry.item.item_ref.short());
+    let Some(project) = project else {
+        return format!("{item_ref} is not in TODAY. To add it: donna set {id} --today");
+    };
+    if entry.item.attention.project.as_ref() != Some(project) {
+        return format!("{item_ref} is not in {project}. To add it: donna set {id} -p {project}");
+    }
+    let reason = entry.verdict.as_ref().map_or("not open", |verdict| &verdict.reason);
+    format!(
+        "{item_ref} has no place in {project} while it is {reason}. \
+         To bring it back: donna start {id}, or donna set {id} --soon"
+    )
 }
 
 fn missing(item_ref: &ItemRef) -> String {

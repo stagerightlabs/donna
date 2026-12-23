@@ -60,6 +60,7 @@ fn build(id: usize, title: String, spec: Spec, now: &ZonedDateTime) -> Item {
             waiting_on: spec.waiting_on.map(Into::into),
             project: spec.project.map(|name| name.parse().expect("the name is valid")),
             last_touched: to_second(touched),
+            position: None,
         },
     }
 }

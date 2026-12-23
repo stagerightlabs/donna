@@ -80,6 +80,7 @@ mod tests {
             for mut item in tasks(seed, count, &now) {
                 let saved = store.task(&item.item_ref).unwrap().unwrap();
                 item.link = saved.link.clone();
+                item.attention.position = saved.attention.position;
                 assert_eq!(saved, item);
             }
             assert_eq!(store.task(&ItemRef::Task(count as i64 + 1)).unwrap(), None);
