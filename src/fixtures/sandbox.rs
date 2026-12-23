@@ -14,7 +14,6 @@ use crate::store::Store;
 /// The file that marks a folder as a sandbox, which is safe to overwrite.
 pub const MARKER: &str = ".donna-sandbox";
 
-const CONFIG: &str = "viewer = [\"leaf\"]\n";
 const PLAN: &str = "# Build a kite\n\n1. Find two sticks.\n2. Wait for wind.\n";
 
 /// Replaces the sandbox in `dir`. Refuses a folder that holds anything else.
@@ -39,14 +38,13 @@ pub fn write(dir: &Path, seed: u64, count: usize, now: &ZonedDateTime) -> Result
             _ => {}
         }
     }
-    fs::write(&paths.config, CONFIG)?;
     let plan = dir.join("kite.md");
     fs::write(&plan, PLAN)?;
 
     let items = tasks(seed, count, now);
     let mut store = Store::open(&paths.database)?;
     for item in &items {
-        // One link of each kind. `donna open` can show the file.
+        // One link of each kind: a file, a row ID and a URL.
         let link = match item.item_ref {
             ItemRef::Task(1) => plan.to_str(),
             ItemRef::Task(3) => Some("DEMO-12"),

@@ -8,7 +8,7 @@ Donna is at an early stage. Today it keeps tasks, and the commands can still cha
 donna add "Pay the rent" --due friday
 donna              # what needs attention today
 donna list         # everything open, in groups
-donna day          # plan the day: leftovers, new picks, order
+donna plan         # plan the day: leftovers, new picks, order
 donna triage       # sort new and stale items, one key each
 donna done 1
 ```
@@ -21,22 +21,9 @@ See [Using Donna](docs/usage.md) for the groups, snoozing, triage and scripts, a
 cargo install --path .    # installs `donna` to ~/.cargo/bin
 ```
 
-## Files
+## Your tasks
 
-| File | Holds |
-| --- | --- |
-| `~/.local/share/donna/donna.db` | The tasks |
-| `~/.config/donna/config.toml` | Settings (optional) |
-
-Set `DONNA_HOME` to a folder to keep both files there instead.
-
-The one setting is the program that shows a file. The default is [Leaf](https://github.com/RivoLink/leaf):
-
-```toml
-viewer = ["leaf"]
-```
-
-When the viewer is not installed, Donna uses `$PAGER`, and with no pager it prints the path.
+Donna keeps the tasks in `~/.local/share/donna/donna.db`. Set `DONNA_HOME` to a folder to keep them there instead. There are no settings.
 
 ## Development
 

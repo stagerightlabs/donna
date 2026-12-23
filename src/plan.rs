@@ -1,4 +1,4 @@
-//! `donna day`: clears what is left over, adds tasks to TODAY, and puts them in order.
+//! `donna plan`: clears what is left over, adds tasks to TODAY, and puts them in order.
 
 use std::io::Write;
 
@@ -11,7 +11,7 @@ use crate::style::Style;
 use crate::triage::Group;
 use crate::walk::{Input, ask_each, stopped};
 
-pub fn day(
+pub fn plan(
     app: &mut App,
     input: &mut impl Input,
     out: &mut impl Write,
@@ -255,7 +255,7 @@ mod tests {
         let project = project.map(|name| name.parse().unwrap());
         let mut script = Script::new(keys, lines);
         let mut out = Vec::new();
-        day(app, &mut script, &mut out, project.as_ref(), Style::new(false, None)).unwrap();
+        plan(app, &mut script, &mut out, project.as_ref(), Style::new(false, None)).unwrap();
         script.check_finished();
         String::from_utf8(out).unwrap()
     }
