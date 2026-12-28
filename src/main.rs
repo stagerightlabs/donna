@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use donna::app::{App, Changes, Choice, Due, Entry, Filing, Link};
+use donna::clipboard;
 use donna::dates::{DEFAULT_SNOOZE, When};
 use donna::input::{read_refs, read_titles, unique};
 use donna::item::{ItemRef, Place, Project};
@@ -262,6 +263,12 @@ enum Command {
         #[arg(value_name = "TASK")]
         item_ref: ItemRef,
     },
+    /// Copy a task's link to the clipboard, such as the full path of its file
+    Copy {
+        /// The number at the start of a row, such as 3
+        #[arg(value_name = "TASK")]
+        item_ref: ItemRef,
+    },
     /// Change a task's title, link, deadline or project
     #[command(group = ArgGroup::new("change")
         .args(["due", "no_due", "project", "no_project", "title", "link", "no_link"])
@@ -346,7 +353,7 @@ enum Command {
 
 /// How `donna -h` groups the commands. Clap can only print them as one list.
 const COMMAND_GROUPS: [(&str, &[&str]); 5] = [
-    ("See", &["next", "list", "find", "show", "history", "projects"]),
+    ("See", &["next", "list", "find", "show", "copy", "history", "projects"]),
     ("Decide", &["plan", "triage", "today", "soon", "later", "snooze", "wait"]),
     ("Work", &["start", "done", "reopen", "rank"]),
     ("Change", &["add", "edit", "delete"]),
@@ -530,6 +537,21 @@ fn run(mut cli: Cli) -> Result<()> {
                 writeln!(out, "{}", json!(entry))?;
             } else {
                 print::details(&mut out, &entry, style)?;
+            }
+        }
+        Command::Copy { item_ref } => {
+            let link = app.link(&item_ref)?;
+            if let Err(e) = clipboard::copy(&link) {
+                if !cli.json {
+                    // It can still be selected by hand.
+                    writeln!(out, "{link}")?;
+                }
+                return Err(e);
+            }
+            if cli.json {
+                writeln!(out, "{}", json!({ "copied": link }))?;
+            } else {
+                writeln!(out, "Copied {link}")?;
             }
         }
         Command::Edit { tasks, due, no_due, project, no_project, title, link, no_link } => {
