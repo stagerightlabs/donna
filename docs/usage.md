@@ -81,6 +81,8 @@ donna add "Review the plan" --soon --link plan.md
 
 A task with a deadline, `--today`, `--soon` or `--later` is already triaged. Any other task starts in NEW.
 
+To add many tasks in one step, [read them from a pipe](#use-donna-in-a-pipe) with `donna add -`.
+
 A link is a row ID, a file, a folder or a URL. The path of a file or folder that exists is saved in full, so it works from anywhere. `donna show 3` prints it.
 
 A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a date such as `2027-01-31`. A weekday is always after today, so `friday` on a Friday is a week away.
@@ -238,6 +240,17 @@ donna list | fzf -m | donna done -    # choose from a menu: Tab marks a task
 - **A numbered list from another program looks like rows.** `1. Buy milk` means task 1.
 - **Use `donna list` or `donna find` as the source.** `donna` also prints what you finished today, and most commands refuse a finished task.
 
+### Add tasks from a pipe
+
+```bash
+donna add - -p relay --soon < ideas.txt
+grep '^- \[ \]' notes.md | sed 's/^- \[ \] //' | donna add -
+```
+
+`donna add -` adds a task for each line, and skips blank ones. `--due`, `--today`, `--soon`, `--later`, `--link` and `-p` apply to every task. Either all of them are added or none are.
+
+Donna takes each line as it is. The second example removes the `- [ ]` from a markdown list first. Adding the same list twice makes every task twice.
+
 ## Back up, restore or wipe your tasks
 
 ```bash
@@ -267,7 +280,7 @@ donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 
 `donna today --json` has the open tasks in `items`, and what was finished today in `done`. `donna list --json` includes the later tasks, but needs `--all` for the snoozed ones. `donna find --json` needs `--all` for the finished ones. `donna next --json` prints one task, or `null`. The JSON can still change.
 
-With one number, a command that changes a task prints that task. With several, or with `-`, it prints them in `items`, even when a pipe has only one.
+With one number, a command that changes a task prints that task. With several, or with `-`, it prints them in `items`, even when a pipe has only one. `donna add -` does the same.
 
 `donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`. `donna reopen --json` has the tasks that wait on it again in `held`.
 
