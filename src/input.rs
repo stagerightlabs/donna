@@ -1,5 +1,6 @@
-//! Reads tasks from text that another command printed.
+//! Reads tasks, or titles for new ones, from the text in a pipe.
 
+use crate::app::one_line;
 use crate::item::ItemRef;
 
 /// The tasks that `text` names, in its order and each one once. A line names a task when it is a
@@ -7,6 +8,12 @@ use crate::item::ItemRef;
 /// Lists also print headings, counts and blank lines, so every other line is skipped.
 pub fn read_refs(text: &str) -> Vec<ItemRef> {
     unique(text.lines().filter_map(read_line))
+}
+
+/// The title on each line that is not blank. Nothing else is removed, such as a `- ` or a number
+/// at the start, because a guess could damage a title.
+pub fn read_titles(text: &str) -> Vec<String> {
+    text.lines().map(one_line).filter(|title| !title.is_empty()).collect()
 }
 
 /// Keeps the first of each.
@@ -43,6 +50,16 @@ mod tests {
         assert_eq!(ids("  8.  P1  home: Fix the dripping tap\n 12.  Buy milk\n"), ["8", "12"]);
         assert_eq!(ids("8\ntask:9\r\n  10  \n11."), ["8", "9", "10", "11"]);
         assert_eq!(ids("3\n1\ntask:3\n  1.  Again"), ["3", "1"]);
+    }
+
+    #[test]
+    fn each_line_is_a_title() {
+        assert_eq!(read_titles("Buy milk\r\n\n  \t\n  Call\tSam \n"), ["Buy milk", "Call Sam"]);
+        assert_eq!(
+            read_titles("- [ ] Buy milk\n1. Call Sam\n-"),
+            ["- [ ] Buy milk", "1. Call Sam", "-"]
+        );
+        assert!(read_titles(" \n\u{1b}\n").is_empty());
     }
 
     #[test]

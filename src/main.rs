@@ -8,7 +8,7 @@ use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use donna::app::{App, Changes, Choice, Due, Entry, Filing, Link};
 use donna::dates::{DEFAULT_SNOOZE, When};
-use donna::input::{read_refs, unique};
+use donna::input::{read_refs, read_titles, unique};
 use donna::item::{ItemRef, Place, Project};
 use donna::paths::Paths;
 use donna::plan::plan;
@@ -54,7 +54,11 @@ impl Targets {
     /// side must not hold the write lock.
     fn read(targets: Vec<Target>) -> Result<Self> {
         if targets == [Target::Pipe] {
-            return Ok(Self { refs: read_pipe()?, is_list: true });
+            let refs = read_refs(&read_pipe()?);
+            if refs.is_empty() {
+                bail!("no task in the input");
+            }
+            return Ok(Self { refs, is_list: true });
         }
         let typed = targets.into_iter().map(|target| match target {
             Target::Task(item_ref) => item_ref,
@@ -95,15 +99,11 @@ fn typed_ref(text: &str) -> Result<ItemRef, String> {
     text.parse()
 }
 
-fn read_pipe() -> Result<Vec<ItemRef>> {
+fn read_pipe() -> Result<String> {
     if io::stdin().is_terminal() {
         bail!("nothing is piped in");
     }
-    let refs = read_refs(&io::read_to_string(io::stdin()).context("could not read stdin")?);
-    if refs.is_empty() {
-        bail!("no task in the input");
-    }
-    Ok(refs)
+    io::read_to_string(io::stdin()).context("could not read stdin")
 }
 
 /// What needs attention now, and why.
@@ -158,7 +158,7 @@ impl ChoiceFlags {
 enum Command {
     /// Add a task
     Add {
-        /// What to do, in quotes
+        /// What to do, in quotes, or - to read one title from each line of a pipe
         title: String,
         /// A row ID, file, folder or URL that the task is about
         #[arg(long)]
@@ -457,6 +457,22 @@ fn run(mut cli: Cli) -> Result<()> {
 
     let default = Command::Today { tasks: Vec::new(), scope: Scope { project: None } };
     match cli.command.unwrap_or(default) {
+        Command::Add { title, link, due, flags, project } if title == "-" => {
+            // Before the batch, as in `Targets::read`.
+            let titles = read_titles(&read_pipe()?);
+            if titles.is_empty() {
+                bail!("no title in the input");
+            }
+            let entries = app.add_all(&titles, link.as_deref(), due, flags.choice(), project)?;
+            match text {
+                Some(style) => {
+                    for entry in &entries {
+                        print::result(&mut out, "Added", entry, style)?;
+                    }
+                }
+                None => writeln!(out, "{}", json!({ "items": entries }))?,
+            }
+        }
         Command::Add { title, link, due, flags, project } => {
             let entry = app.add(&title, link.as_deref(), due, flags.choice(), project)?;
             write_result(&mut out, text, "Added", &entry)?;

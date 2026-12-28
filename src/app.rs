@@ -237,6 +237,21 @@ impl App {
         Ok(Entry::new(item, &self.store.blockers()?, &now))
     }
 
+    /// Adds a task for each title, in that order, or none when one can't be added.
+    pub fn add_all(
+        &mut self,
+        titles: &[String],
+        link: Option<&str>,
+        due: Option<When>,
+        choice: Option<Choice>,
+        project: Option<Project>,
+    ) -> Result<Vec<Entry>> {
+        Store::batch(self, |app| {
+            let titles = titles.iter();
+            titles.map(|title| app.add(title, link, due, choice, project.clone())).collect()
+        })
+    }
+
     /// Every open item in the shared order, snoozed ones too, with the numbers of TODAY.
     /// With a project, only its items, with their numbers in the project.
     /// Fails when no item ever had that project.

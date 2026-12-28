@@ -989,6 +989,37 @@ fn a_command_reads_the_output_of_another() {
 }
 
 #[test]
+fn each_line_of_a_pipe_becomes_a_task() {
+    let donna = Donna::new();
+    let args = ["add", "-", "--soon", "-p", "home", "--link", "ENG-1", "--due", "30d"];
+    let text = donna.pipe("Buy milk\n\n - Call Sam\r\n", &args, 0).0;
+    let expected = "Added 1  home: Buy milk  ENG-1  → SOON\n\
+                    Added 2  home: - Call Sam  ENG-1  → SOON\n";
+    assert_eq!(text, expected);
+    let (one, two) = (donna.json(&["show", "1"]), donna.json(&["show", "2"]));
+    assert!(one["due"].is_string());
+    assert_eq!((&one["due"], &two["title"]), (&two["due"], &"- Call Sam".into()));
+
+    let added = donna.pipe("Buy milk\n", &["add", "-", "--json"], 0).0;
+    let added: Value = serde_json::from_str(&added).unwrap();
+    assert_eq!(refs(&added["items"]), ["task:3"]);
+    // Without the `-`, a pipe is not read.
+    let one = donna.pipe("Not this\n", &["add", "Buy eggs", "--json"], 0).0;
+    assert_eq!(serde_json::from_str::<Value>(&one).unwrap()["title"], "Buy eggs");
+
+    // The tasks keep the order of the lines, below the older ones.
+    donna.pipe("c\na\nb\n", &["add", "-", "--today"], 0);
+    assert_eq!(order(&donna, &["today"]), ["5:P1", "6:P2", "7:P3"]);
+
+    let before = donna.json(&["export"])["tasks"].clone();
+    for input in ["", "\n  \n"] {
+        assert_eq!(donna.pipe(input, &["add", "-"], 1).1, "donna: no title in the input\n");
+    }
+    donna.pipe("a\nb\n", &["add", "-", "--link", " "], 1);
+    assert_eq!(donna.json(&["export"])["tasks"], before);
+}
+
+#[test]
 fn the_shape_of_the_json_follows_what_was_typed() {
     let donna = Donna::new();
     add_all(&donna, &["a", "b", "c"]);
