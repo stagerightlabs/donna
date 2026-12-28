@@ -79,3 +79,7 @@ For the type of work please use one of the following:
 - `perf`: A code change that improves performance
 - `test`: Adding missing tests or correcting existing tests
 - `chore`: Changes to the build process or auxiliary tools and libraries
+
+## License
+
+[MIT](LICENSE)
