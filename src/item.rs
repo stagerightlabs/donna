@@ -204,9 +204,12 @@ mod tests {
 
     #[test]
     fn a_project_is_one_lowercase_word() {
-        for (text, name) in
-            [("Relay", "relay"), (" fps-2_b ", "fps-2_b"), ("Été", "été"), ("ENG-245", "eng-245")]
-        {
+        for (text, name) in [
+            ("Garden", "garden"),
+            (" kite-2_b ", "kite-2_b"),
+            ("Été", "été"),
+            ("ENG-245", "eng-245"),
+        ] {
             assert_eq!(text.parse::<Project>().unwrap().to_string(), name);
         }
         assert!("a".repeat(20).parse::<Project>().is_ok());

@@ -129,7 +129,7 @@ A task that waited on it comes back to TODAY as "task:3 was deleted".
 2. **Add tasks.** It prints TODAY and SOON. Type the numbers of the tasks to add, such as `4 12`, or press Enter for none. They go below the tasks that are in TODAY already, in the order that you type them. The number of any other open task works too.
 3. **Put them in order.** Type moves such as `4 p1`, and press Enter when the order is right.
 
-A step with nothing to do says so and goes on to the next. Each answer is saved at once, so you can stop at any time with Escape or `q`, and run it again later the same day. `donna plan -p relay` plans only one project.
+A step with nothing to do says so and goes on to the next. Each answer is saved at once, so you can stop at any time with Escape or `q`, and run it again later the same day. `donna plan -p garden` plans only one project.
 
 `donna plan` does not ask about NEW and STALE tasks. It ends with a count of them, and `donna triage` goes through them.
 
@@ -137,10 +137,10 @@ A step with nothing to do says so and goes on to the next. Each answer is saved 
 
 ```bash
 donna rank 27 p1             # do task 27 first today, like donna next 27
-donna rank 27 p2 -p relay    # make it second in a project
+donna rank 27 p2 -p garden    # make it second in a project
 ```
 
-TODAY is numbered from `P1`. So is the list of one project, `donna list -p relay`. When you finish P1, the next task becomes P1.
+TODAY is numbered from `P1`. So is the list of one project, `donna list -p garden`. When you finish P1, the next task becomes P1.
 
 - **There is one order for all tasks.** TODAY and each project show their part of it. When you rank a task in TODAY, its project changes to match.
 - **Only you change the order.** A new task goes to the bottom. A deadline does not move a task in TODAY, but an overdue one has a red note.
@@ -148,17 +148,17 @@ TODAY is numbered from `P1`. So is the list of one project, `donna list -p relay
 - **In a project, waiting and snoozed tasks have no number**, because you can't work on them yet. They go back to their old place when they return.
 - **`p1` is a place, not a task.** Only `rank` accepts it, because the task in a place changes.
 
-`donna -p relay` shows the project's numbers, so some can be missing: P2 may not be planned for today.
+`donna -p garden` shows the project's numbers, so some can be missing: P2 may not be planned for today.
 
 ## Projects
 
 ```bash
-donna add "Refresh the UI" -p relay    # add a task to a project
-donna edit 3 -p relay                  # move a task
-donna edit 3 --no-project              # take it out again
-donna -p relay                         # what needs attention today, in one project
-donna list -p relay                    # everything open in one project
-donna projects                         # every project with open tasks
+donna add "Plant the bulbs" -p garden    # add a task to a project
+donna edit 3 -p garden                   # move a task
+donna edit 3 --no-project                # take it out again
+donna -p garden                          # what needs attention today, in one project
+donna list -p garden                     # everything open in one project
+donna projects                           # every project with open tasks
 ```
 
 `donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `next`, `find`, `history`, `plan` and `triage`.
@@ -221,7 +221,7 @@ donna wait 5 3           # hold task 5 until task 3 is done
 
 ```bash
 donna done 3 5 8
-donna edit 3 5 -p relay
+donna edit 3 5 -p garden
 ```
 
 `done`, `start`, `reopen`, `today`, `soon`, `later`, `edit` and `delete` take several numbers. `edit` can't give several tasks one title or link.
@@ -234,7 +234,7 @@ A `-` in place of the numbers reads the tasks from a pipe, so the output of one 
 
 ```bash
 donna find gate | donna soon -
-donna list -p relay | donna snooze - monday
+donna list -p garden | donna snooze - monday
 donna list | fzf -m | donna done -    # choose from a menu: Tab marks a task
 ```
 
@@ -254,7 +254,7 @@ donna list | fzf -m | donna done -    # choose from a menu: Tab marks a task
 ### Add tasks from a pipe
 
 ```bash
-donna add - -p relay --soon < ideas.txt
+donna add - -p garden --soon < ideas.txt
 grep '^- \[ \]' notes.md | sed 's/^- \[ \] //' | donna add -
 ```
 
@@ -291,16 +291,13 @@ You can also edit [`sources.toml`](data.md) by hand. Donna keeps your comments. 
 path = "~/plans"
 ```
 
-## Use the tmux popups
+## Open Donna in a tmux popup
 
-These keys come from Ryan's dotfiles, not from Donna.
+Add this to `~/.tmux.conf`, and prefix `a` opens Donna on top of your work. It leaves a prompt open for the next command, and Ctrl-D closes it.
 
-| Keys | Opens |
-| --- | --- |
-| Prefix `a` | The installed Donna, with your real tasks |
-| Prefix `A` | A build of your checkout, with invented tasks and a yellow border |
-
-Each popup runs `donna`, then leaves a prompt open for the next command. Escape, `q` or Ctrl-D closes it. In the second popup, `reset` replaces the invented tasks with a fresh set.
+```tmux
+bind a display-popup -E -w 80% -h 80% 'donna; exec "$SHELL"'
+```
 
 ## Use Donna in a script
 

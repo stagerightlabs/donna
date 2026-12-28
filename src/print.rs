@@ -455,7 +455,7 @@ pub fn sources(out: &mut impl Write, folders: &[Folder], style: Style) -> io::Re
     Ok(())
 }
 
-/// Names the project at the end of a sentence, such as "Nothing is open in relay."
+/// Names the project at the end of a sentence, such as "Nothing is open in garden."
 pub fn scope(project: Option<&Project>) -> String {
     project.map(|project| format!(" in {project}")).unwrap_or_default()
 }
