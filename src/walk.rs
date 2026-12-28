@@ -145,7 +145,7 @@ fn ask(
                 }
                 continue;
             }
-            Key::Char('d') => match app.done(item_ref) {
+            Key::Char('d') => match app.done(std::slice::from_ref(item_ref)) {
                 Ok(finished) => {
                     print::finished(out, &finished, 2, style.indented(2))?;
                     return Ok(true);

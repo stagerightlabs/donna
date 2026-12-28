@@ -1,5 +1,6 @@
 //! The SQLite database.
 
+use std::ops::Deref;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -7,7 +8,10 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use jiff::Timestamp;
 use rusqlite::types::{Type, ValueRef};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Row, Savepoint, Transaction, TransactionBehavior,
+    params,
+};
 
 use crate::backup::{AttentionRecord, Backup, TaskRecord};
 use crate::blockers::{Blockers, TaskState, saved_ref};
@@ -82,6 +86,60 @@ pub struct Store {
     conn: Connection,
 }
 
+/// One change to the database, which is undone unless it is committed.
+enum Write<'a> {
+    Whole(Transaction<'a>),
+    /// A part of a batch. SQLite refuses a transaction inside another.
+    Part(Savepoint<'a>),
+}
+
+impl<'a> Write<'a> {
+    fn begin(conn: &'a mut Connection) -> rusqlite::Result<Self> {
+        if conn.is_autocommit() {
+            conn.transaction_with_behavior(TransactionBehavior::Immediate).map(Self::Whole)
+        } else {
+            conn.savepoint().map(Self::Part)
+        }
+    }
+
+    fn commit(self) -> rusqlite::Result<()> {
+        match self {
+            Self::Whole(tx) => tx.commit(),
+            Self::Part(savepoint) => savepoint.commit(),
+        }
+    }
+}
+
+impl Deref for Write<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Whole(tx) => tx,
+            Self::Part(savepoint) => savepoint,
+        }
+    }
+}
+
+/// Undoes an open batch when it is dropped, also after a panic.
+struct Batch<'a, T: AsMut<Store>>(&'a mut T);
+
+impl<T: AsMut<Store>> Drop for Batch<'_, T> {
+    fn drop(&mut self) {
+        let conn = &self.0.as_mut().conn;
+        if !conn.is_autocommit() {
+            // Nothing can be done about an error here. Closing the database undoes it too.
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+impl AsMut<Store> for Store {
+    fn as_mut(&mut self) -> &mut Store {
+        self
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(folder) = path.parent() {
@@ -99,6 +157,20 @@ impl Store {
         Ok(Self { conn })
     }
 
+    /// Saves everything that `work` does as one change, or nothing when it fails. It holds the
+    /// write lock from the start, so no other process can change a task halfway through.
+    /// `owner` is the store, or whatever holds it.
+    pub fn batch<O: AsMut<Store>, T>(
+        owner: &mut O,
+        work: impl FnOnce(&mut O) -> Result<T>,
+    ) -> Result<T> {
+        owner.as_mut().conn.execute_batch("BEGIN IMMEDIATE")?;
+        let batch = Batch(owner);
+        let result = work(batch.0)?;
+        batch.0.as_mut().conn.execute_batch("COMMIT")?;
+        Ok(result)
+    }
+
     /// Adds a task at the bottom of the order.
     pub fn add_task(
         &mut self,
@@ -107,7 +179,7 @@ impl Store {
         created_at: Timestamp,
         attention: &Attention,
     ) -> Result<Item> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&mut self.conn)?;
         tx.execute(
             "INSERT INTO tasks (title, link, created_at) VALUES (?1, ?2, ?3)",
             params![title, link, created_at.to_string()],
@@ -141,7 +213,7 @@ impl Store {
         &mut self,
         change: impl FnOnce(Vec<Item>) -> Result<Vec<ItemRef>>,
     ) -> Result<()> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&mut self.conn)?;
         let order = change(find_open_tasks(&tx)?)?;
         for (i, item_ref) in order.iter().enumerate() {
             tx.execute(
@@ -166,7 +238,7 @@ impl Store {
         change: impl FnOnce(&mut Item) -> Result<()>,
     ) -> Result<Option<Item>> {
         let ItemRef::Task(id) = item_ref;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&mut self.conn)?;
         let Some(mut item) = find_task(&tx, item_ref)? else {
             return Ok(None);
         };
@@ -183,7 +255,7 @@ impl Store {
     /// Returns false when the task does not exist or was already done.
     pub fn finish_task(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
         let ItemRef::Task(id) = item_ref;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&mut self.conn)?;
         let changed = tx.execute(
             "UPDATE tasks SET done_at = ?2 WHERE id = ?1 AND done_at IS NULL",
             params![id, now.to_string()],
@@ -202,7 +274,7 @@ impl Store {
     /// Returns false when the task does not exist or is open.
     pub fn reopen_task(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
         let ItemRef::Task(id) = item_ref;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&mut self.conn)?;
         let changed = tx.execute(
             "UPDATE tasks SET done_at = NULL WHERE id = ?1 AND done_at IS NOT NULL",
             [id],
@@ -222,7 +294,7 @@ impl Store {
     /// Removes a task and its attention record. Returns false when the task does not exist.
     pub fn delete_task(&mut self, item_ref: &ItemRef) -> Result<bool> {
         let ItemRef::Task(id) = item_ref;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&mut self.conn)?;
         let changed = tx.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM attention WHERE ref = ?1", [item_ref.to_string()])?;
         tx.commit()?;
@@ -292,7 +364,7 @@ impl Store {
     /// Fills an empty database, or changes nothing. Expects a backup that was checked.
     pub fn import(&mut self, backup: &Backup) -> Result<()> {
         let path = self.conn.path().unwrap_or_default().to_owned();
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&mut self.conn)?;
         let used: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM tasks) OR EXISTS (SELECT 1 FROM attention)",
             [],
@@ -521,6 +593,52 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(store.task(&added.item_ref).unwrap().unwrap(), updated);
         assert_eq!(store.update_task(&ItemRef::Task(99), |_| Ok(())).unwrap(), None);
+    }
+
+    #[test]
+    fn a_batch_is_saved_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("donna.db");
+        let mut store = Store::open(&path).unwrap();
+        let now = at("2026-01-02T03:04:05Z");
+        for title in ["a", "b", "c"] {
+            store.add_task(title, None, now, &Attention::new(now)).unwrap();
+        }
+        let before = store.export().unwrap();
+        // Every kind of write, and then a failure in the last one.
+        let work = |store: &mut Store| {
+            store.finish_task(&ItemRef::Task(1), now)?;
+            store.reopen_task(&ItemRef::Task(1), now)?;
+            store.delete_task(&ItemRef::Task(2))?;
+            store.add_task("d", None, now, &Attention::new(now))?;
+            store.reorder(|items| Ok(items.into_iter().rev().map(|i| i.item_ref).collect()))?;
+            store.update_task(&ItemRef::Task(3), |item| {
+                item.title = "renamed".into();
+                Ok(())
+            })
+        };
+        let failed = Store::batch(&mut store, |store| {
+            work(store)?;
+            store.update_task(&ItemRef::Task(1), |_| bail!("no"))
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "no");
+        assert_eq!(store.export().unwrap(), before);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Store::batch(&mut store, |store| -> Result<()> {
+                work(store)?;
+                panic!("on purpose")
+            })
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(store.export().unwrap(), before);
+
+        // The same connection still works, and so does another one.
+        Store::batch(&mut store, work).unwrap();
+        assert_eq!(titles(&store), ["d", "a", "renamed"]);
+        assert_eq!(titles(&Store::open(&path).unwrap()), ["d", "a", "renamed"]);
+        store.finish_task(&ItemRef::Task(1), now).unwrap();
+        assert_eq!(titles(&Store::open(&path).unwrap()), ["d", "renamed"]);
     }
 
     #[test]

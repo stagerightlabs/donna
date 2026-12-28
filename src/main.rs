@@ -1,12 +1,14 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::str::FromStr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use donna::app::{App, Changes, Choice, Due, Entry, Filing, Link};
 use donna::dates::{DEFAULT_SNOOZE, When};
+use donna::input::{read_refs, unique};
 use donna::item::{ItemRef, Place, Project};
 use donna::paths::Paths;
 use donna::plan::plan;
@@ -15,10 +17,94 @@ use donna::style::Style;
 use donna::terminal::Terminal;
 use donna::triage::Group;
 use donna::walk::walk;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// How far back `history` goes, with today as the first day.
 const HISTORY_DAYS: i32 = 7;
+
+/// A task that was typed, or `-` for the ones in a pipe.
+#[derive(Clone, PartialEq)]
+enum Target {
+    Task(ItemRef),
+    Pipe,
+}
+
+impl FromStr for Target {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text == "-" { Ok(Self::Pipe) } else { text.parse().map(Self::Task) }
+    }
+}
+
+/// The tasks of a command that can take several.
+struct Targets {
+    refs: Vec<ItemRef>,
+    /// Whether several were typed, or `-`. This decides the shape of the JSON, so that a script
+    /// gets the same one however many tasks a pipe names.
+    is_list: bool,
+}
+
+impl Targets {
+    fn typed(refs: Vec<ItemRef>) -> Self {
+        Self { is_list: refs.len() > 1, refs: unique(refs) }
+    }
+
+    /// Reads the pipe when there is a `-`. Call this before a batch: a slow program on the other
+    /// side must not hold the write lock.
+    fn read(targets: Vec<Target>) -> Result<Self> {
+        if targets == [Target::Pipe] {
+            return Ok(Self { refs: read_pipe()?, is_list: true });
+        }
+        let typed = targets.into_iter().map(|target| match target {
+            Target::Task(item_ref) => item_ref,
+            Target::Pipe => {
+                let message = "- reads the tasks from a pipe, so it can't be used with others";
+                Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
+            }
+        });
+        Ok(Self::typed(typed.collect()))
+    }
+
+    /// Runs one change on all the tasks. It must save everything or nothing.
+    fn change<T>(&self, change: impl FnOnce(&[ItemRef]) -> Result<T>) -> Result<T> {
+        change(&self.refs).map_err(|e| {
+            if self.refs.len() > 1 { anyhow!("{e:#}\nNothing was changed.") } else { e }
+        })
+    }
+
+    /// The JSON for a result that has `items`. For one typed task, that is the task itself, with
+    /// the other fields beside its own.
+    fn json(&self, mut result: Value) -> Value {
+        if self.is_list {
+            return result;
+        }
+        let mut item = result["items"][0].take();
+        if let (Value::Object(item), Value::Object(result)) = (&mut item, result) {
+            item.extend(result.into_iter().filter(|(key, _)| key != "items"));
+        }
+        item
+    }
+}
+
+/// `delete` is permanent and does not ask, and a pipe can name nearly every task.
+fn typed_ref(text: &str) -> Result<ItemRef, String> {
+    if text == "-" {
+        return Err("delete is permanent, so it takes only numbers that you type".into());
+    }
+    text.parse()
+}
+
+fn read_pipe() -> Result<Vec<ItemRef>> {
+    if io::stdin().is_terminal() {
+        bail!("nothing is piped in");
+    }
+    let refs = read_refs(&io::read_to_string(io::stdin()).context("could not read stdin")?);
+    if refs.is_empty() {
+        bail!("no task in the input");
+    }
+    Ok(refs)
+}
 
 /// What needs attention now, and why.
 #[derive(Parser)]
@@ -88,9 +174,10 @@ enum Command {
     },
     /// Show what needs attention today, or plan a task for today
     Today {
-        /// A task to plan for today, such as 3, which ends its snooze or wait
+        /// Tasks to plan for today, such as 3 5 8, or - to read them from a pipe. This ends a
+        /// snooze or a wait
         #[arg(value_name = "TASK", conflicts_with = "project")]
-        item_ref: Option<ItemRef>,
+        tasks: Vec<Target>,
         #[command(flatten)]
         scope: Scope,
     },
@@ -105,15 +192,15 @@ enum Command {
     },
     /// Do a task in the next week or so, and end its snooze or wait
     Soon {
-        /// The number at the start of a row, such as 3
-        #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        /// Task numbers, such as 3 5 8, or - to read them from a pipe
+        #[arg(value_name = "TASK", required = true)]
+        tasks: Vec<Target>,
     },
     /// Put a task in LATER, and end its snooze or wait
     Later {
-        /// The number at the start of a row, such as 3
-        #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        /// Task numbers, such as 3 5 8, or - to read them from a pipe
+        #[arg(value_name = "TASK", required = true)]
+        tasks: Vec<Target>,
     },
     /// List open tasks in groups, and count the later and snoozed ones
     List {
@@ -181,9 +268,9 @@ enum Command {
         .required(true)
         .multiple(true))]
     Edit {
-        /// The number at the start of a row, such as 3
-        #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        /// Task numbers, such as 3 5 8, or - to read them from a pipe
+        #[arg(value_name = "TASK", required = true)]
+        tasks: Vec<Target>,
         /// The deadline: today, tomorrow, a weekday, 3d or YYYY-MM-DD
         #[arg(long, value_name = "WHEN")]
         due: Option<When>,
@@ -208,45 +295,45 @@ enum Command {
     },
     /// Hide a task until a day, unless its deadline comes first
     Snooze {
-        /// The number at the start of a row, such as 3
+        /// The number at the start of a row, such as 3, or - to read several from a pipe
         #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        task: Target,
         /// Tomorrow, a weekday, 3d or YYYY-MM-DD
         #[arg(default_value = DEFAULT_SNOOZE)]
         when: When,
     },
     /// Hold a task until a person, an event or another task is ready
     Wait {
-        /// The number at the start of a row, such as 3
+        /// The number at the start of a row, such as 3, or - to read several from a pipe
         #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        task: Target,
         /// Such as "Sam", or a task that ends the wait when it is done: its number, or the row
         /// ID that it links to
         who: String,
     },
     /// Mark a task as in progress, and end its snooze or wait
     Start {
-        /// The number at the start of a row, such as 3
-        #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        /// Task numbers, such as 3 5 8, or - to read them from a pipe
+        #[arg(value_name = "TASK", required = true)]
+        tasks: Vec<Target>,
     },
     /// Complete a task
     Done {
-        /// The number at the start of a row, such as 3
-        #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        /// Task numbers, such as 3 5 8, or - to read them from a pipe
+        #[arg(value_name = "TASK", required = true)]
+        tasks: Vec<Target>,
     },
     /// Bring back a finished task, such as one marked done by mistake
     Reopen {
-        /// The number at the start of a row, such as 3
-        #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        /// Task numbers, such as 3 5 8, or - to read them from a pipe
+        #[arg(value_name = "TASK", required = true)]
+        tasks: Vec<Target>,
     },
     /// Remove a task for good, without asking (for finished work, use `done`)
     Delete {
-        /// The number at the start of a row, such as 3
-        #[arg(value_name = "TASK")]
-        item_ref: ItemRef,
+        /// Task numbers, such as 3 5 8
+        #[arg(value_name = "TASK", required = true, value_parser = typed_ref)]
+        tasks: Vec<ItemRef>,
     },
     /// Print every task as JSON, for a backup
     Export,
@@ -308,11 +395,14 @@ fn main() -> ExitCode {
 /// The project to show or to rank in, from before or after the command name.
 fn scope(cli: &mut Cli) -> Option<Project> {
     let before = cli.scope.project.take();
+    let has_task = match &cli.command {
+        Some(Command::Today { tasks, .. }) => !tasks.is_empty(),
+        Some(Command::Next { item_ref, .. }) => item_ref.is_some(),
+        _ => false,
+    };
     let after = match &mut cli.command {
         None => None,
-        Some(
-            Command::Today { item_ref: Some(_), .. } | Command::Next { item_ref: Some(_), .. },
-        ) if before.is_some() => {
+        Some(Command::Today { .. } | Command::Next { .. }) if before.is_some() && has_task => {
             let message = "--project only filters the list, so it can't be used with a task";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
@@ -365,28 +455,24 @@ fn run(mut cli: Cli) -> Result<()> {
     let paths = Paths::from_env()?;
     let mut app = App::open(&paths)?;
 
-    let default = Command::Today { item_ref: None, scope: Scope { project: None } };
+    let default = Command::Today { tasks: Vec::new(), scope: Scope { project: None } };
     match cli.command.unwrap_or(default) {
         Command::Add { title, link, due, flags, project } => {
             let entry = app.add(&title, link.as_deref(), due, flags.choice(), project)?;
             write_result(&mut out, text, "Added", &entry)?;
         }
-        Command::Today { item_ref: Some(item_ref), .. } => {
-            write_result(&mut out, text, "Set", &app.choose(&item_ref, Choice::Today)?)?
+        Command::Today { tasks, .. } if tasks.is_empty() => {
+            write_today(&mut out, &app, project, cli.json, style)?
         }
+        Command::Today { tasks, .. } => choose(&mut out, &mut app, text, tasks, Choice::Today)?,
+        Command::Soon { tasks } => choose(&mut out, &mut app, text, tasks, Choice::Soon)?,
+        Command::Later { tasks } => choose(&mut out, &mut app, text, tasks, Choice::Later)?,
         Command::Next { item_ref, .. } => {
             if let Some(item_ref) = item_ref {
                 app.put_first(&item_ref)?;
             }
             write_next(&mut out, &app, project, cli.json, style)?;
         }
-        Command::Soon { item_ref } => {
-            write_result(&mut out, text, "Set", &app.choose(&item_ref, Choice::Soon)?)?
-        }
-        Command::Later { item_ref } => {
-            write_result(&mut out, text, "Set", &app.choose(&item_ref, Choice::Later)?)?
-        }
-        Command::Today { .. } => write_today(&mut out, &app, project, cli.json, style)?,
         Command::History { all, .. } => {
             write_history(&mut out, &app, project, all, cli.json, style)?
         }
@@ -430,49 +516,66 @@ fn run(mut cli: Cli) -> Result<()> {
                 print::details(&mut out, &entry, style)?;
             }
         }
-        Command::Edit { item_ref, due, no_due, project, no_project, title, link, no_link } => {
+        Command::Edit { tasks, due, no_due, project, no_project, title, link, no_link } => {
+            let is_one = matches!(tasks[..], [Target::Task(_)]);
+            if !is_one && (title.is_some() || link.is_some()) {
+                let message = "--title and --link work on one task at a time";
+                Cli::command().error(ErrorKind::ArgumentConflict, message).exit();
+            }
             let due = if no_due { Some(Due::Clear) } else { due.map(Due::On) };
             let filing = if no_project { Some(Filing::Out) } else { project.map(Filing::In) };
             let link = if no_link { Some(Link::Clear) } else { link.map(Link::To) };
             let changes = Changes { due, filing, title, link };
-            let entry = app.set(&item_ref, changes)?;
-            write_result(&mut out, text, "Edited", &entry)?;
+            let targets = Targets::read(tasks)?;
+            let set = |app: &mut App, item_ref: &ItemRef| app.set(item_ref, changes.clone());
+            let entries = targets.change(|refs| app.each(refs, set))?;
+            write_results(&mut out, text, "Edited", &targets, &entries)?;
         }
-        Command::Snooze { item_ref, when } => {
-            let entry = app.snooze(&item_ref, when)?;
-            write_result(&mut out, text, "Snoozed", &entry)?;
+        Command::Snooze { task, when } => {
+            let targets = Targets::read(vec![task])?;
+            let snooze = |app: &mut App, item_ref: &ItemRef| app.snooze(item_ref, when);
+            let entries = targets.change(|refs| app.each(refs, snooze))?;
+            write_results(&mut out, text, "Snoozed", &targets, &entries)?;
         }
-        Command::Wait { item_ref, who } => {
-            let entry = app.wait(&item_ref, &who)?;
-            write_result(&mut out, text, "Waiting", &entry)?;
-            if let Some(warning) = app.wait_warning(&entry.item)? {
-                out.flush()?;
-                eprintln!("donna: warning: {warning}");
+        Command::Wait { task, who } => {
+            let targets = Targets::read(vec![task])?;
+            let wait = |app: &mut App, item_ref: &ItemRef| app.wait(item_ref, &who);
+            let entries = targets.change(|refs| app.each(refs, wait))?;
+            write_results(&mut out, text, "Waiting", &targets, &entries)?;
+            out.flush()?;
+            for entry in &entries {
+                if let Some(warning) = app.wait_warning(&entry.item)? {
+                    eprintln!("donna: warning: {warning}");
+                }
             }
         }
-        Command::Start { item_ref } => {
-            let entry = app.start(&item_ref)?;
-            write_result(&mut out, text, "Started", &entry)?;
+        Command::Start { tasks } => {
+            let targets = Targets::read(tasks)?;
+            let entries = targets.change(|refs| app.each(refs, App::start))?;
+            write_results(&mut out, text, "Started", &targets, &entries)?;
         }
-        Command::Done { item_ref } => {
-            let finished = app.done(&item_ref)?;
+        Command::Done { tasks } => {
+            let targets = Targets::read(tasks)?;
+            let finished = targets.change(|refs| app.done(refs))?;
             match text {
                 Some(style) => print::finished(&mut out, &finished, 0, style)?,
-                None => writeln!(out, "{}", json!(finished))?,
+                None => writeln!(out, "{}", targets.json(json!(finished)))?,
             }
         }
-        Command::Reopen { item_ref } => {
-            let reopened = app.reopen(&item_ref)?;
+        Command::Reopen { tasks } => {
+            let targets = Targets::read(tasks)?;
+            let reopened = targets.change(|refs| app.reopen(refs))?;
             match text {
                 Some(style) => print::reopened(&mut out, &reopened, style)?,
-                None => writeln!(out, "{}", json!(reopened))?,
+                None => writeln!(out, "{}", targets.json(json!(reopened)))?,
             }
         }
-        Command::Delete { item_ref } => {
-            let deleted = app.delete(&item_ref)?;
+        Command::Delete { tasks } => {
+            let targets = Targets::typed(tasks);
+            let deleted = targets.change(|refs| app.delete(refs))?;
             match text {
                 Some(style) => print::deleted(&mut out, &deleted, style)?,
-                None => writeln!(out, "{}", json!(deleted))?,
+                None => writeln!(out, "{}", targets.json(json!(deleted)))?,
             }
             out.flush()?;
             for warning in &deleted.warnings {
@@ -629,6 +732,34 @@ fn write_result(
         Some(style) => print::result(out, result, entry, style),
         None => writeln!(out, "{}", json!(entry)),
     }
+}
+
+fn write_results(
+    out: &mut impl Write,
+    style: Option<Style>,
+    result: &str,
+    targets: &Targets,
+    entries: &[Entry],
+) -> io::Result<()> {
+    let Some(style) = style else {
+        return writeln!(out, "{}", targets.json(json!({ "items": entries })));
+    };
+    entries.iter().try_for_each(|entry| print::result(out, result, entry, style))
+}
+
+/// Chooses when to do some tasks.
+fn choose(
+    out: &mut impl Write,
+    app: &mut App,
+    style: Option<Style>,
+    tasks: Vec<Target>,
+    choice: Choice,
+) -> Result<()> {
+    let targets = Targets::read(tasks)?;
+    let choose = |app: &mut App, item_ref: &ItemRef| app.choose(item_ref, choice);
+    let entries = targets.change(|refs| app.each(refs, choose))?;
+    write_results(out, style, "Set", &targets, &entries)?;
+    Ok(())
 }
 
 fn is_broken_pipe(error: &anyhow::Error) -> bool {
