@@ -455,15 +455,15 @@ mod tests {
     fn a_project_limits_every_step() {
         let (_home, mut app) = empty_app();
         for (project, choice) in
-            [("home", TODAY), ("relay", SOON), ("relay", TODAY), ("home", SOON), ("relay", None)]
+            [("home", TODAY), ("garden", SOON), ("garden", TODAY), ("home", SOON), ("garden", None)]
         {
             app.add("task", None, None, choice, Some(project.parse().unwrap())).unwrap();
         }
         let lines = [Some("4"), Some("2"), Some("3 p1"), Some("")];
-        let text = run(&mut app, "", &lines, Some("relay"));
-        assert!(text.contains("task:4 is not in relay"), "{text}");
+        let text = run(&mut app, "", &lines, Some("garden"));
+        assert!(text.contains("task:4 is not in garden"), "{text}");
         assert!(!text.contains("  1.  "), "{text}");
-        assert!(text.ends_with("donna triage -p relay\n"), "{text}");
+        assert!(text.ends_with("donna triage -p garden\n"), "{text}");
         assert_eq!(today(&app), ["1", "3", "2"]);
     }
 }
