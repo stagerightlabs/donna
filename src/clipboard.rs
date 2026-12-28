@@ -61,6 +61,13 @@ fn run((name, args): Program, text: &str) -> Result<bool> {
     if !status.success() {
         bail!("{name} could not copy to the clipboard ({status})");
     }
-    written.transpose()?;
+    match written {
+        // Without the original error, or `main` would take it for a closed pipe on our own
+        // output, and end without a word.
+        Some(Err(e)) if e.kind() == ErrorKind::BrokenPipe => {
+            bail!("{name} stopped before it had the whole text")
+        }
+        written => written.transpose()?,
+    };
     Ok(true)
 }
