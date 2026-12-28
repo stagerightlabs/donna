@@ -1,7 +1,5 @@
 //! What each command does. The CLI and the later TUI both call this.
 
-use std::path::Path;
-
 use anyhow::{Context, Result, bail};
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, Unit, ZonedDateTime};
@@ -11,12 +9,12 @@ use crate::backup::Backup;
 use crate::blockers::{Blockers, saved_ref};
 use crate::dates::When;
 use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
-use crate::paths::Paths;
+use crate::paths::{Paths, expand_home, from_home, real_path};
 use crate::plan::is_leftover;
 use crate::print::is_row_id;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
-use crate::walk::{from_home, needs_triage};
+use crate::walk::needs_triage;
 
 /// An item with its group and reason. A finished item has neither.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -693,7 +691,14 @@ impl App {
 
     /// Restores an export into an empty database, and returns the number of tasks.
     pub fn import(&mut self, text: &str) -> Result<usize> {
-        let backup = Backup::parse(text)?;
+        let mut backup = Backup::parse(text)?;
+        for link in backup.tasks.iter_mut().filter_map(|task| task.link.as_mut()) {
+            // An older version could save other forms. A relative path means nothing here,
+            // because it depends on the folder where the import runs.
+            if link.starts_with('/') || link.starts_with("~/") {
+                *link = stored_link(link)?;
+            }
+        }
         self.store.import(&backup)?;
         Ok(backup.tasks.len())
     }
@@ -757,23 +762,30 @@ fn stored_title(title: &str) -> Result<String> {
     Ok(title)
 }
 
-/// A link is plain text, except that the path of a file or folder becomes absolute.
-/// Otherwise it would work only from the folder where the command ran.
-/// A row ID is never a path, even when a folder here has the same name.
+/// A link is plain text, except that a path gets the form of `real_path`. Otherwise it would work
+/// only from the folder where the command ran, and one file could have several links.
 fn stored_link(link: &str) -> Result<String> {
     let link = link.trim();
     if link.is_empty() || link.contains(char::is_control) {
         bail!("a link must be one line of text");
     }
-    if !is_row_id(link) && Path::new(link).exists() {
-        let path = std::path::absolute(link)?;
-        return Ok(path.to_str().context("the path is not valid UTF-8")?.to_owned());
+    // A row ID is never a path, even when a folder here has the same name.
+    if is_row_id(link) || link.contains("://") {
+        return Ok(link.to_owned());
     }
-    Ok(link.to_owned())
+    let path = expand_home(link);
+    let looks_like_a_path = path.is_absolute() || link.starts_with("./") || link.starts_with("../");
+    if !looks_like_a_path && !path.exists() {
+        return Ok(link.to_owned());
+    }
+    let path = real_path(&path)?;
+    Ok(path.to_str().context("the path is not valid UTF-8")?.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
@@ -792,6 +804,17 @@ mod tests {
         assert!(Path::new(&file).is_absolute() && file.ends_with("/Cargo.toml"), "{file}");
         let folder = stored_link("src").unwrap();
         assert!(Path::new(&folder).is_absolute() && folder.ends_with("/src"), "{folder}");
+        // It exists, but a row ID and a URL are never paths.
+        for link in ["file:///tmp", "file:///tmp/", "ENG-1", "notes about src", "a/../b"] {
+            assert_eq!(stored_link(link).unwrap(), link);
+        }
+        let home = dirs::home_dir().unwrap();
+        for link in ["~/missing-kite/a.md", " ~/missing-kite/b/../a.md/ "] {
+            let expected = real_path(&home.join("missing-kite/a.md")).unwrap();
+            assert_eq!(stored_link(link).unwrap(), expected.to_str().unwrap());
+        }
+        let missing = stored_link("./missing-kite.md").unwrap();
+        assert!(missing.starts_with('/') && !missing.contains("/./"), "{missing}");
         assert!(stored_link(" ").is_err());
         assert!(stored_link("a\nb").is_err());
     }

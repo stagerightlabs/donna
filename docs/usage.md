@@ -25,7 +25,7 @@ Work that you planned and did not finish stays in TODAY, with a reason such as "
 
 The last line counts the open items that are not printed. For `donna list`, those are the later and snoozed ones, and `donna list --all` prints them too.
 
-A `↗` means that the item links to a file, folder or URL, and a short row ID such as `ENG-245` is printed. `donna show 3` prints any link in full.
+A `↗` means that the item links to a file, folder or URL, and a short row ID such as `ENG-245` is printed. `donna show 3` prints any link in full, with `~` for your home folder.
 
 In a terminal, long titles are cut to fit. A pipe or a file gets whole titles and no color. To turn color off in a terminal, set `NO_COLOR=1`.
 
@@ -93,7 +93,7 @@ A task with a deadline, `--today`, `--soon` or `--later` is already triaged. Any
 
 To add many tasks in one step, [read them from a pipe](#use-donna-in-a-pipe) with `donna add -`.
 
-A link is a row ID, a file, a folder or a URL. The path of a file or folder that exists is saved in full, so it works from anywhere. `donna show 3` prints it.
+A link is a row ID, a file, a folder or a URL. The path of a file or folder that exists is saved in full, so it works from anywhere. The same file always gets the same link: `..`, symlinks and a slash at the end are resolved. A path that does not exist yet is saved in full when it starts with `/`, `~/`, `./` or `../`. Any other text stays as you type it. `donna show 3` prints the link.
 
 A day is `today`, `tomorrow`, a weekday, a number of days such as `3d`, or a date such as `2027-01-31`. A weekday is always after today, so `friday` on a Friday is a week away.
 
