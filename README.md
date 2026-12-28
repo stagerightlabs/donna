@@ -34,7 +34,7 @@ cargo clippy --all-targets --all-features -- -D warnings   # lint
 cargo fmt                                   # format
 ```
 
-GitHub runs the tests on Linux and macOS for every pull request, and checks the lint, the format and the title.
+GitHub runs the tests on Linux for every pull request, and checks the lint, the format and the title. To test on macOS, start "macOS Tests" from the Actions tab.
 
 `tests/snapshots` holds what each `--json` command prints. When a change to it is on purpose, run `INSTA_UPDATE=always cargo test --features fixtures`, and read the diff before you commit it.
 

@@ -33,13 +33,3 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Run the tests
         run: cargo test --locked --features fixtures
-
-  test-macos:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Run the tests
-        run: cargo test --locked --features fixtures

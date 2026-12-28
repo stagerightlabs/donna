@@ -1,0 +1,20 @@
+name: macOS Tests
+
+# Runs only when someone starts it from the Actions tab, such as before a release.
+# A macOS runner can take a long time to start, so pull requests do not wait for one.
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Run the tests
+        run: cargo test --locked --features fixtures
