@@ -4,7 +4,7 @@ use std::io::Write;
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::app::{App, Choice, Entry, already_done};
+use crate::app::{App, Entry, already_done};
 use crate::item::{ItemRef, Place, Project};
 use crate::print;
 use crate::style::Style;
@@ -67,7 +67,8 @@ pub fn is_leftover(entry: &Entry) -> bool {
     entry.verdict.as_ref().is_some_and(|verdict| verdict.leftover)
 }
 
-/// Asks once which items to add to TODAY. Returns false when the user quits.
+/// Asks once which items to add to TODAY. They go to the bottom, in the order that they were typed.
+/// Returns false when the user quits.
 fn add(
     app: &mut App,
     input: &mut impl Input,
@@ -97,7 +98,7 @@ fn add(
     print::groups(out, &entries, shown, project, style)?;
     let tasks = if example.len() == 1 { "task" } else { "tasks" };
     writeln!(out, "\n\n  To add tasks to TODAY, type their numbers from")?;
-    writeln!(out, "  the list above, with spaces between them.")?;
+    writeln!(out, "  the list above, in the order to do them.")?;
     writeln!(out, "  For example, {} adds {tasks} {}.", example.join(" "), example.join(" and "))?;
     writeln!(out, "  Press Enter to add none, or q to stop.\n")?;
     let picked = loop {
@@ -113,7 +114,7 @@ fn add(
             writeln!(out, "  {} is already in TODAY", entry.item.item_ref)?;
             continue;
         }
-        match app.choose(&entry.item.item_ref, Choice::Today) {
+        match app.put_last(&entry.item.item_ref) {
             Ok(entry) => {
                 write!(out, "  ")?;
                 print::result(out, "Added", &entry, style.indented(2))?;
@@ -245,6 +246,7 @@ fn finish(app: &App, out: &mut impl Write, project: Option<&Project>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Choice;
     use crate::fixtures;
     use crate::paths::Paths;
     use crate::walk::script::{Script, empty_app};
@@ -371,7 +373,18 @@ mod tests {
         // Any open item can be added, and saying it twice changes nothing.
         let text = run(&mut app, "", &[Some(" 3,,1 task:3 "), Some("")], None);
         assert_eq!(text.matches("  Added 3").count(), 1, "{text}");
-        assert_eq!(today(&app), ["1", "3"]);
+        assert_eq!(today(&app), ["3", "1"]);
+    }
+
+    #[test]
+    fn added_tasks_go_below_today_in_the_order_they_were_typed() {
+        let (_home, mut app) = app_with(&[SOON, SOON, TODAY, SOON, TODAY, LATER]);
+        // Task 5 is in TODAY already, so it stays where it is.
+        run(&mut app, "", &[Some("4 5 1 6"), Some("")], None);
+        assert_eq!(today(&app), ["3", "5", "4", "1", "6"]);
+        // The others keep their order.
+        let open: Vec<_> = app.list(None).unwrap().iter().map(short).collect();
+        assert_eq!(open, ["3", "5", "4", "1", "6", "2"]);
     }
 
     #[test]
