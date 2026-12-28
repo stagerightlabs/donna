@@ -26,11 +26,13 @@ const KEYS: [(&str, &str, &str); 9] = [
     ("", "q", "uit"),
 ];
 
-/// Where the answers come from: a terminal, or a script in the tests.
+/// The user's side: a terminal, or a script in the tests.
 pub trait Input {
     fn key(&mut self) -> Result<Key>;
     /// Asks for a line of text. Returns `None` when the user cancels.
     fn line(&mut self, out: &mut dyn Write, prompt: &str) -> Result<Option<String>>;
+    /// Puts text on the clipboard.
+    fn copy(&mut self, text: &str) -> Result<()>;
 }
 
 pub fn walk(
@@ -115,7 +117,12 @@ fn ask(
 ) -> Result<bool> {
     let item_ref = &entry.item.item_ref;
     loop {
-        writeln!(out, "\n  {}\n", keys(style))?;
+        writeln!(out, "\n  {}", keys(style))?;
+        // On a line of its own, because it is not an answer, and the first line is full.
+        if entry.item.link.is_some() {
+            writeln!(out, "  [{}]opy the link", style.bold("c"))?;
+        }
+        writeln!(out)?;
         out.flush()?;
         let (result, saved) = match input.key()? {
             Key::Char('t') => ("Set", app.choose(item_ref, Choice::Today)),
@@ -142,6 +149,16 @@ fn ask(
                 match file(app, item_ref, &text) {
                     Ok(entry) => show(out, entry, style)?,
                     Err(e) => writeln!(out, "  {e:#}")?,
+                }
+                continue;
+            }
+            // This does not answer it either.
+            Key::Char('c') => {
+                let Some(link) = &entry.item.link else { continue };
+                match input.copy(link) {
+                    Ok(()) => writeln!(out, "  Copied {link}")?,
+                    // The link can still be selected by hand.
+                    Err(e) => writeln!(out, "  {e:#}\n  {link}")?,
                 }
                 continue;
             }
@@ -190,16 +207,23 @@ pub mod script {
 
     use super::*;
     use crate::paths::Paths;
+    use anyhow::Context;
     use std::collections::VecDeque;
 
     pub struct Script {
         keys: VecDeque<char>,
         lines: VecDeque<Option<&'static str>>,
+        /// What was copied, or `None` when copying fails.
+        pub clipboard: Option<Vec<String>>,
     }
 
     impl Script {
         pub fn new(keys: &str, lines: &[Option<&'static str>]) -> Self {
-            Self { keys: keys.chars().collect(), lines: lines.iter().copied().collect() }
+            Self {
+                keys: keys.chars().collect(),
+                lines: lines.iter().copied().collect(),
+                clipboard: Some(Vec::new()),
+            }
         }
 
         pub fn check_finished(&self) {
@@ -214,6 +238,12 @@ pub mod script {
 
         fn line(&mut self, _: &mut dyn Write, _: &str) -> Result<Option<String>> {
             Ok(self.lines.pop_front().expect("the script ran out of lines").map(Into::into))
+        }
+
+        fn copy(&mut self, text: &str) -> Result<()> {
+            let clipboard = self.clipboard.as_mut().context("no clipboard")?;
+            clipboard.push(text.into());
+            Ok(())
         }
     }
 
@@ -319,6 +349,34 @@ mod tests {
         assert!(project(&app).is_some());
         run(&mut app, "ps", &[Some("")]);
         assert_eq!((project(&app), reason(&app, 1)), (None, "marked soon".into()));
+    }
+
+    #[test]
+    fn copying_a_link_does_not_answer_the_question() {
+        let (_home, mut app) = empty_app();
+        let home = dirs::home_dir().unwrap().join("plans/kite.md").display().to_string();
+        app.add("a", Some(&home), None, None, None).unwrap();
+        app.add("b", None, None, None, None).unwrap();
+        let mut copy = |keys: &str, works: bool| {
+            let mut script = Script::new(keys, &[]);
+            script.clipboard = script.clipboard.filter(|_| works);
+            let mut out = Vec::new();
+            walk(&mut app, &mut script, &mut out, None, Style::new(false, None)).unwrap();
+            script.check_finished();
+            (String::from_utf8(out).unwrap(), script.clipboard)
+        };
+        // The path is whole, although the screen has a `~`. Task 2 has nothing to copy.
+        let (text, copied) = copy("c cq", true);
+        assert_eq!(copied.unwrap(), [home.as_str()]);
+        assert!(text.contains(&format!("  Copied {home}\n\n  [t]oday")), "{text}");
+        assert_eq!(text.matches("[c]opy the link").count(), 2, "{text}");
+
+        let (text, _) = copy("cs ", false);
+        assert!(text.contains(&format!("  no clipboard\n  {home}\n")), "{text}");
+        assert_eq!(
+            (reason(&app, 1), reason(&app, 2)),
+            ("marked soon".into(), "not triaged yet".into())
+        );
     }
 
     #[test]

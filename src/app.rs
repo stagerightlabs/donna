@@ -425,6 +425,14 @@ impl App {
         Ok(Entry::new(item, &self.store.blockers()?, &ZonedDateTime::now()))
     }
 
+    /// The link of an item, in full, for the clipboard.
+    pub fn link(&self, item_ref: &ItemRef) -> Result<String> {
+        self.show(item_ref)?.item.link.with_context(|| {
+            let id = item_ref.short();
+            format!("{item_ref} has no link to copy. To add one: donna edit {id} --link <link>")
+        })
+    }
+
     /// A new title, link or project is not a decision about when to do the item, so on its own
     /// it does not touch the item: a stale one stays stale, and a snooze that is over stays in TODAY.
     pub fn set(&mut self, item_ref: &ItemRef, changes: Changes) -> Result<Entry> {

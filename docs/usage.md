@@ -52,6 +52,16 @@ This prints one short list. Each row has the number of the task, its title, its 
 
 Later and snoozed tasks are always printed. Finished ones are only counted, unless you use `--all`. `-p` looks in one project only.
 
+## Copy a link
+
+```bash
+donna copy 3    # puts the link of task 3 on the clipboard
+```
+
+This copies the whole link and prints it. The path of a file or folder starts at `/`, with no `~` and no quotes. It works for a finished task too. In [triage](#triage) and `donna plan`, press `c`.
+
+On Linux, this needs a clipboard program: `wl-copy` from the package `wl-clipboard` for Wayland, or `xclip` or `xsel` for X11. macOS has one already. Without it, or over SSH, Donna prints the link and an error, so you can select it by hand.
+
 ## See what you finished
 
 ```bash
@@ -171,6 +181,7 @@ Moving a task to a project does not count as working on it. A stale task stays i
 | `z` | You don't want to see it until a certain day. Enter alone means 3 days. |
 | `w` | Somebody else has to act first, or another task has to be done first |
 | `p` | You want to change its project. The same item then waits for an answer. |
+| `c` | You want its link on the clipboard. The same item then waits for an answer. Only for items with a link. |
 | `d` | It is finished |
 | Space | You can't decide yet |
 | `q` | You want to stop. Escape works too. |

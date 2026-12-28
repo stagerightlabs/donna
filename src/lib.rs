@@ -3,6 +3,7 @@
 pub mod app;
 pub mod backup;
 pub mod blockers;
+pub mod clipboard;
 pub mod dates;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;

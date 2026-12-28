@@ -1040,3 +1040,90 @@ fn the_shape_of_the_json_follows_what_was_typed() {
         assert!(result["items"][0].get("released").is_none(), "{args:?}");
     }
 }
+
+/// Runs a command with only these clipboard programs, so the tests never change the real
+/// clipboard. `desktop` has the variables that say which desktop is running.
+#[cfg(target_os = "linux")]
+fn with_clipboard(
+    donna: &Donna,
+    programs: &[(&str, &str)],
+    desktop: &[&str],
+    args: &[&str],
+    code: i32,
+) -> (String, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    for (name, script) in programs {
+        let program = bin.path().join(name);
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut command = donna.command(args);
+    command.env("PATH", bin.path()).env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY");
+    command.envs(desktop.iter().map(|name| (name, "test")));
+    let output = command.assert().code(code).get_output().clone();
+    (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn copy_puts_the_whole_link_on_the_clipboard() {
+    let donna = Donna::new();
+    std::fs::write(donna.home.path().join("my plan.md"), "").unwrap();
+    donna.json(&["add", "Build a kite", "--link", "my plan.md"]);
+    donna.json(&["add", "Buy milk"]);
+    donna.json(&["add", "Fix it", "--link", "ENG-245"]);
+    donna.json(&["done", "3"]);
+    let path = donna.json(&["show", "1"])["link"].as_str().unwrap().to_owned();
+    assert!(path.starts_with('/') && path.ends_with("/my plan.md"), "{path}");
+
+    let copied = donna.home.path().join("copied");
+    let script = format!("/bin/cat > '{}'", copied.display());
+    let run = |args: &[&str], code: i32| {
+        with_clipboard(&donna, &[("wl-copy", &script)], &["WAYLAND_DISPLAY"], args, code)
+    };
+    assert_eq!(run(&["copy", "1"], 0).0, format!("Copied {path}\n"));
+    // No quotes and no line break.
+    assert_eq!(std::fs::read_to_string(&copied).unwrap(), path);
+    let json: Value = serde_json::from_str(&run(&["copy", "3", "--json"], 0).0).unwrap();
+    assert_eq!(json, serde_json::json!({ "copied": "ENG-245" }));
+    assert_eq!(std::fs::read_to_string(&copied).unwrap(), "ENG-245");
+    let error = run(&["copy", "2"], 1).1;
+    assert!(error.contains("task:2 has no link to copy. To add one: donna edit 2"), "{error}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn copy_uses_the_clipboard_program_of_the_desktop() {
+    let donna = Donna::new();
+    donna.json(&["add", "Fix it", "--link", "ENG-245"]);
+    let copied = donna.home.path().join("copied");
+    let named = |name: &str| format!("echo \"{name} $*\" > '{}'", copied.display());
+    let (wl_copy, xclip, xsel) = (named("wl-copy"), named("xclip"), named("xsel"));
+    let all = [("wl-copy", &*wl_copy), ("xclip", &*xclip), ("xsel", &*xsel)];
+    let broken = [("wl-copy", "exit 3"), ("xclip", &*xclip)];
+    let (wayland, x11) = ("WAYLAND_DISPLAY", "DISPLAY");
+    for (programs, desktop, expected) in [
+        (&all[..], &[wayland, x11][..], "wl-copy --type text/plain\n"),
+        (&all, &[x11], "xclip -selection clipboard\n"),
+        (&all[2..], &[x11], "xsel --clipboard --input\n"),
+        // The one that fits best is missing, or fails.
+        (&all[1..], &[wayland, x11], "xclip -selection clipboard\n"),
+        (&broken, &[wayland, x11], "xclip -selection clipboard\n"),
+    ] {
+        with_clipboard(&donna, programs, desktop, &["copy", "1"], 0);
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), expected);
+    }
+
+    // The link is still printed, so it can be selected by hand.
+    for (programs, desktop, expected) in [
+        (&[][..], &[wayland, x11][..], "Install wl-clipboard (Wayland) or xclip (X11)."),
+        (&broken[..1], &[wayland, x11], "wl-copy could not copy to the clipboard (exit status: 3)"),
+        (&all, &[], "no desktop session"),
+    ] {
+        let (text, error) = with_clipboard(&donna, programs, desktop, &["copy", "1"], 1);
+        assert_eq!(text, "ENG-245\n");
+        assert!(error.starts_with("donna: ") && error.contains(expected), "{error}");
+        assert_eq!(with_clipboard(&donna, programs, desktop, &["copy", "1", "--json"], 1).0, "");
+    }
+}

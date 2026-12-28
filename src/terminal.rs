@@ -6,6 +6,7 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
+use crate::clipboard;
 use crate::walk::Input;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,6 +84,10 @@ impl Input for Terminal {
         };
         writeln!(out)?;
         Ok(entered.then_some(text))
+    }
+
+    fn copy(&mut self, text: &str) -> Result<()> {
+        clipboard::copy(text)
     }
 }
 
