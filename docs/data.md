@@ -1,8 +1,8 @@
 # Your Data
 
-Donna keeps everything on your computer, in `~/.local/share/donna/donna.db`.
+Donna keeps everything on your computer. Your tasks are in `~/.local/share/donna/donna.db`, and the list of folders from `donna source` is in `~/.config/donna/sources.toml`.
 
-When `XDG_DATA_HOME` is set, it replaces `~/.local/share`. When `DONNA_HOME` is set, `donna.db` is in that folder instead. Change the paths below to match.
+When `XDG_DATA_HOME` or `XDG_CONFIG_HOME` is set, it replaces `~/.local/share` or `~/.config`. When `DONNA_HOME` is set, both files are in that folder instead. Change the paths below to match.
 
 ## Back up
 
@@ -10,7 +10,7 @@ When `XDG_DATA_HOME` is set, it replaces `~/.local/share`. When `DONNA_HOME` is 
 donna export > ~/donna-$(date +%F-%H%M).json
 ```
 
-The file holds every task, including finished and snoozed ones.
+The file holds every task, including finished and snoozed ones. It does not hold `sources.toml`, so copy that file yourself.
 
 - **Use a new file name each time.** The shell empties the file before Donna starts, so a failed export over an old backup loses the backup.
 - **Export before you install a new version.** A new version can change the database so that the old one can't open it.

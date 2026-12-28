@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use crate::app::{Deleted, Entry, Finished, Found, History, Outcome, Projects, Reopened};
 use crate::item::{Item, Place, Progress, Project};
 use crate::paths::from_home;
+use crate::sources::Folder;
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
 
@@ -431,6 +432,25 @@ pub fn projects(out: &mut impl Write, list: &Projects, style: Style) -> io::Resu
     if list.no_project > 0 {
         let text = format!("{} open with no project", list.no_project);
         writeln!(out, "\n  {}", style.dim(&text))?;
+    }
+    Ok(())
+}
+
+/// Prints a row for each folder that Donna reads.
+pub fn sources(out: &mut impl Write, folders: &[Folder], style: Style) -> io::Result<()> {
+    if folders.is_empty() {
+        writeln!(out, "  There are no sources yet.")?;
+        return writeln!(
+            out,
+            "  To add a folder of markdown plans: donna source add folder <path>"
+        );
+    }
+    let name_width = folders.iter().map(|folder| width(&folder.name)).max().unwrap_or(0);
+    for folder in folders {
+        let padding = name_width - width(&folder.name) + GAP;
+        let path = style.dim(&from_home(folder.path.display().to_string()));
+        let missing = if folder.exists { "" } else { "   missing" };
+        writeln!(out, "  {}{:padding$}{path}{}", style.bold(&folder.name), "", style.red(missing))?;
     }
     Ok(())
 }
