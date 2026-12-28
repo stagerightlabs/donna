@@ -1,0 +1,24 @@
+---
+source: tests/json.rs
+expression: "donna.json(&[\"find\", \"sweep\", \"--all\"])"
+---
+{
+  "items": [
+    {
+      "attention_at": null,
+      "created_at": "[time]",
+      "done_at": "[time]",
+      "due": null,
+      "last_touched": "[time]",
+      "link": null,
+      "planned_for": null,
+      "priority": null,
+      "progress": "not_started",
+      "project": "shed",
+      "ref": "task:8",
+      "title": "Sweep the shed",
+      "urgency": null,
+      "waiting_on": null
+    }
+  ]
+}

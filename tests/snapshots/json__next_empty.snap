@@ -1,0 +1,5 @@
+---
+source: tests/json.rs
+expression: "donna.json(&[\"next\", \"-p\", \"garden\"])"
+---
+null

@@ -1,0 +1,42 @@
+---
+source: tests/json.rs
+expression: "donna.json(&[\"reopen\", \"1\"])"
+---
+{
+  "attention_at": null,
+  "created_at": "[time]",
+  "done_at": null,
+  "due": "[today+5]",
+  "group": "today",
+  "held": [
+    {
+      "attention_at": null,
+      "created_at": "[time]",
+      "done_at": null,
+      "due": null,
+      "group": "waiting",
+      "last_touched": "[time]",
+      "link": null,
+      "planned_for": null,
+      "priority": null,
+      "progress": "not_started",
+      "project": "home",
+      "reason": "waiting on task:1",
+      "ref": "task:2",
+      "title": "Paint the wall",
+      "urgency": null,
+      "waiting_on": "task:1"
+    }
+  ],
+  "last_touched": "[time]",
+  "link": "ENG-245",
+  "planned_for": "[today]",
+  "priority": null,
+  "progress": "in_progress",
+  "project": "home",
+  "reason": "planned for today",
+  "ref": "task:1",
+  "title": "Fix the dripping tap",
+  "urgency": null,
+  "waiting_on": null
+}

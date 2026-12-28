@@ -34,6 +34,8 @@ cargo clippy --all-targets --all-features -- -D warnings   # lint
 cargo fmt                                   # format
 ```
 
+`tests/snapshots` holds what each `--json` command prints. When a change to it is on purpose, run `INSTA_UPDATE=always cargo test --features fixtures`, and read the diff before you commit it.
+
 A fresh clone must run `git config core.hooksPath .githooks` to check commit messages.
 
 To try Donna without your own data, fill a folder with invented tasks and export the line that it prints:
