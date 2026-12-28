@@ -53,37 +53,38 @@ impl Entry {
     }
 }
 
+/// An item that `done` or `reopen` was used on.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Outcome {
+    #[serde(flatten)]
+    pub entry: Entry,
+    /// False when there was nothing to do.
+    #[serde(skip)]
+    pub changed: bool,
+}
+
 /// What `done` did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finished {
-    #[serde(flatten)]
-    pub entry: Entry,
-    /// False when it was already done.
-    #[serde(skip)]
-    pub changed: bool,
-    /// The items that waited on it.
+    pub items: Vec<Outcome>,
+    /// The items that waited on them.
     pub released: Vec<Entry>,
 }
 
 /// What `reopen` did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Reopened {
-    #[serde(flatten)]
-    pub entry: Entry,
-    /// False when it was already open.
-    #[serde(skip)]
-    pub changed: bool,
-    /// The open items that wait on it again.
+    pub items: Vec<Outcome>,
+    /// The open items that wait on them again.
     pub held: Vec<Entry>,
 }
 
 /// What `delete` did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Deleted {
-    /// The item as it was, with no group.
-    #[serde(flatten)]
-    pub entry: Entry,
-    /// The items that waited on it.
+    /// The items as they were, with no group.
+    pub items: Vec<Entry>,
+    /// The items that waited on them.
     pub released: Vec<Entry>,
     /// One for each wait on its row ID that nothing can end now.
     #[serde(skip)]
@@ -188,9 +189,30 @@ pub struct App {
     store: Store,
 }
 
+impl AsMut<Store> for App {
+    fn as_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+}
+
 impl App {
     pub fn open(paths: &Paths) -> Result<Self> {
         Ok(Self { store: Store::open(&paths.database)? })
+    }
+
+    /// Uses `act` on each item, and saves all of it or nothing. Returns the items as they are
+    /// after the last one.
+    pub fn each(
+        &mut self,
+        item_refs: &[ItemRef],
+        mut act: impl FnMut(&mut Self, &ItemRef) -> Result<Entry>,
+    ) -> Result<Vec<Entry>> {
+        Store::batch(self, |app| {
+            for item_ref in item_refs {
+                act(app, item_ref)?;
+            }
+            item_refs.iter().map(|item_ref| app.show(item_ref)).collect()
+        })
     }
 
     pub fn add(
@@ -557,45 +579,70 @@ impl App {
         Ok(Entry::new(item, &self.store.blockers()?, &now))
     }
 
-    pub fn done(&mut self, item_ref: &ItemRef) -> Result<Finished> {
-        let before = self.released()?;
-        let changed = self.store.finish_task(item_ref, to_second(&ZonedDateTime::now())?)?;
-        let entry = self.show(item_ref)?;
-        let mut released = self.released()?;
-        released.retain(|entry| before.iter().all(|old| old.item.item_ref != entry.item.item_ref));
-        Ok(Finished { entry, changed, released })
+    /// Finishes every item, or none when one of them does not exist.
+    pub fn done(&mut self, item_refs: &[ItemRef]) -> Result<Finished> {
+        Store::batch(self, |app| {
+            let before = app.released()?;
+            let items = app.outcomes(item_refs, Store::finish_task)?;
+            Ok(Finished { items, released: app.released_since(&before)? })
+        })
     }
 
-    /// Opens a finished item again. It keeps its deadline, day, project, snooze and wait, and goes
+    /// Opens finished items again. They keep their deadline, day, project, snooze and wait, and go
     /// to the bottom of the order.
-    pub fn reopen(&mut self, item_ref: &ItemRef) -> Result<Reopened> {
-        let before = self.released()?;
-        let changed = self.store.reopen_task(item_ref, to_second(&ZonedDateTime::now())?)?;
-        let entry = self.show(item_ref)?;
-        let after = self.released()?;
-        let held = before
-            .iter()
-            .map(|old| &old.item.item_ref)
-            .filter(|old| after.iter().all(|entry| entry.item.item_ref != **old));
-        let held = held.map(|item_ref| self.show(item_ref)).collect::<Result<_>>()?;
-        Ok(Reopened { entry, changed, held })
+    pub fn reopen(&mut self, item_refs: &[ItemRef]) -> Result<Reopened> {
+        Store::batch(self, |app| {
+            let before = app.released()?;
+            let items = app.outcomes(item_refs, Store::reopen_task)?;
+            let after = app.released()?;
+            let held = before
+                .iter()
+                .map(|old| &old.item.item_ref)
+                .filter(|old| after.iter().all(|entry| entry.item.item_ref != **old));
+            let held = held.map(|item_ref| app.show(item_ref)).collect::<Result<_>>()?;
+            Ok(Reopened { items, held })
+        })
     }
 
-    /// Removes a task for good, finished or not.
-    pub fn delete(&mut self, item_ref: &ItemRef) -> Result<Deleted> {
-        let entry = Entry { verdict: None, ..self.show(item_ref)? };
-        let (before, old) = (self.released()?, self.store.blockers()?);
-        if !self.store.delete_task(item_ref)? {
-            bail!(missing(item_ref));
-        }
+    /// Changes every item, and then reads them all, because one can depend on another.
+    fn outcomes(
+        &mut self,
+        item_refs: &[ItemRef],
+        change: impl Fn(&mut Store, &ItemRef, Timestamp) -> Result<bool>,
+    ) -> Result<Vec<Outcome>> {
+        let now = to_second(&ZonedDateTime::now())?;
+        let changed = item_refs.iter().map(|item_ref| change(&mut self.store, item_ref, now));
+        let changed: Vec<_> = changed.collect::<Result<_>>()?;
+        let outcomes = item_refs.iter().zip(changed);
+        outcomes
+            .map(|(item_ref, changed)| Ok(Outcome { entry: self.show(item_ref)?, changed }))
+            .collect()
+    }
+
+    /// Removes tasks for good, finished or not.
+    pub fn delete(&mut self, item_refs: &[ItemRef]) -> Result<Deleted> {
+        Store::batch(self, |app| {
+            let (before, old) = (app.released()?, app.store.blockers()?);
+            let mut items = Vec::new();
+            for item_ref in item_refs {
+                items.push(Entry { verdict: None, ..app.show(item_ref)? });
+                app.store.delete_task(item_ref)?;
+            }
+            let new = app.store.blockers()?;
+            let warnings = app.store.open_tasks()?.into_iter().filter_map(|item| {
+                let warning = new.warning(&item).filter(|_| old.warning(&item).is_none())?;
+                Some(format!("{}: {warning}", item.item_ref))
+            });
+            let warnings = warnings.collect();
+            Ok(Deleted { items, released: app.released_since(&before)?, warnings })
+        })
+    }
+
+    /// The items that were released after `before`, which is an older result of `released`.
+    fn released_since(&self, before: &[Entry]) -> Result<Vec<Entry>> {
         let mut released = self.released()?;
         released.retain(|entry| before.iter().all(|old| old.item.item_ref != entry.item.item_ref));
-        let new = self.store.blockers()?;
-        let warnings = self.store.open_tasks()?.into_iter().filter_map(|item| {
-            let warning = new.warning(&item).filter(|_| old.warning(&item).is_none())?;
-            Some(format!("{}: {warning}", item.item_ref))
-        });
-        Ok(Deleted { entry, released, warnings: warnings.collect() })
+        Ok(released)
     }
 
     /// The open items whose wait on a task is over, snoozed ones too.

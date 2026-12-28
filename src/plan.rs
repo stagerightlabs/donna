@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn one_bad_number_adds_nothing() {
         let (_home, mut app) = app_with(&[SOON, SOON, LATER, SOON]);
-        app.done(&ItemRef::Task(4)).unwrap();
+        app.done(&[ItemRef::Task(4)]).unwrap();
         for (line, message) in [
             ("1 99", "task:99 does not exist"),
             ("1 4", "task:4 is already done"),

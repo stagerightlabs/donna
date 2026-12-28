@@ -204,6 +204,40 @@ donna wait 5 3           # hold task 5 until task 3 is done
 - **Both take an item out of TODAY**, unless it is due today or overdue.
 - **`start`, `today`, `soon` and `later` end a snooze or a wait.**
 
+## Change several tasks at once
+
+```bash
+donna done 3 5 8
+donna edit 3 5 -p relay
+```
+
+`done`, `start`, `reopen`, `today`, `soon`, `later`, `edit` and `delete` take several numbers. `edit` can't give several tasks one title or link.
+
+Either all of them change or none do. When one can't be changed, Donna names it and saves nothing.
+
+## Use Donna in a pipe
+
+A `-` in place of the numbers reads the tasks from a pipe, so the output of one command can go into another.
+
+```bash
+donna find gate | donna soon -
+donna list -p relay | donna snooze - monday
+donna list | fzf -m | donna done -    # choose from a menu: Tab marks a task
+```
+
+`fzf` is a separate program, which you must install first.
+
+| Command | Several numbers | `-` |
+| --- | --- | --- |
+| `done`, `start`, `reopen`, `today`, `soon`, `later`, `edit` | Yes | Yes |
+| `snooze`, `wait` | No | Yes |
+| `delete` | Yes | No, because it is permanent |
+
+- **Donna reads its own rows**, and skips headings, counts and blank lines. A line that is only a number, such as `8` or `task:8`, works too.
+- **A pipe with no task in it is an error**, such as a search that found nothing.
+- **A numbered list from another program looks like rows.** `1. Buy milk` means task 1.
+- **Use `donna list` or `donna find` as the source.** `donna` also prints what you finished today, and most commands refuse a finished task.
+
 ## Back up, restore or wipe your tasks
 
 ```bash
@@ -232,6 +266,8 @@ donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 ```
 
 `donna today --json` has the open tasks in `items`, and what was finished today in `done`. `donna list --json` includes the later tasks, but needs `--all` for the snoozed ones. `donna find --json` needs `--all` for the finished ones. `donna next --json` prints one task, or `null`. The JSON can still change.
+
+With one number, a command that changes a task prints that task. With several, or with `-`, it prints them in `items`, even when a pipe has only one.
 
 `donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`. `donna reopen --json` has the tasks that wait on it again in `held`.
 

@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use crate::app::{Deleted, Entry, Finished, Found, History, Projects, Reopened};
+use crate::app::{Deleted, Entry, Finished, Found, History, Outcome, Projects, Reopened};
 use crate::item::{Item, Place, Progress, Project};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
@@ -43,7 +43,7 @@ pub fn result(out: &mut impl Write, result: &str, entry: &Entry, style: Style) -
     writeln!(out, "{start}{title}{arrow}{}{note}", style.bold(group))
 }
 
-/// Says what `done` did, with a line for each item that can go on now.
+/// Says what `done` did, and then has a line for each item that can go on now.
 /// Each line starts with `indent` spaces, which `style` leaves room for.
 pub fn finished(
     out: &mut impl Write,
@@ -51,8 +51,10 @@ pub fn finished(
     indent: usize,
     style: Style,
 ) -> io::Result<()> {
-    write!(out, "{:indent$}", "")?;
-    result(out, if done.changed { "Done" } else { "Already done" }, &done.entry, style)?;
+    for Outcome { entry, changed } in &done.items {
+        write!(out, "{:indent$}", "")?;
+        result(out, if *changed { "Done" } else { "Already done" }, entry, style)?;
+    }
     for entry in &done.released {
         write!(out, "{:indent$}", "")?;
         result(out, "Ready", entry, style)?;
@@ -60,24 +62,27 @@ pub fn finished(
     Ok(())
 }
 
-/// Says what `reopen` did, with a line for each item that waits again.
+/// Says what `reopen` did, and then has a line for each item that waits again.
 pub fn reopened(out: &mut impl Write, reopened: &Reopened, style: Style) -> io::Result<()> {
-    let verb = if reopened.changed { "Reopened" } else { "Already open" };
-    result(out, verb, &reopened.entry, style)?;
+    for Outcome { entry, changed } in &reopened.items {
+        result(out, if *changed { "Reopened" } else { "Already open" }, entry, style)?;
+    }
     for entry in &reopened.held {
         result(out, "Waiting", entry, style)?;
     }
     Ok(())
 }
 
-/// Says what `delete` did, and how to add an open task again.
+/// Says what `delete` did, and how to add each open task again.
 pub fn deleted(out: &mut impl Write, deleted: &Deleted, style: Style) -> io::Result<()> {
-    result(out, "Deleted", &deleted.entry, style)?;
+    for entry in &deleted.items {
+        result(out, "Deleted", entry, style)?;
+    }
     for entry in &deleted.released {
         result(out, "Ready", entry, style)?;
     }
-    let item = &deleted.entry.item;
-    if item.done_at.is_none() {
+    let items = deleted.items.iter().map(|entry| &entry.item);
+    for item in items.filter(|item| item.done_at.is_none()) {
         writeln!(out, "To add it again: {}", add_command(item))?;
     }
     Ok(())

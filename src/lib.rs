@@ -6,6 +6,7 @@ pub mod blockers;
 pub mod dates;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
+pub mod input;
 pub mod item;
 pub mod paths;
 pub mod plan;

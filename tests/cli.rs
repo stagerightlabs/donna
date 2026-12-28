@@ -24,6 +24,13 @@ impl Donna {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    /// Runs a command that reads `input` from a pipe. Returns stdout and stderr.
+    fn pipe(&self, input: &str, args: &[&str], code: i32) -> (String, String) {
+        let mut command = self.command(args);
+        let output = command.write_stdin(input).assert().code(code).get_output().clone();
+        (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap())
+    }
+
     /// Returns stdout and stderr, after a check of the exit code.
     fn text(&self, args: &[&str], code: i32) -> (String, String) {
         let output = self.command(args).assert().code(code).get_output().clone();
@@ -101,6 +108,20 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["edit", "1", "--due", "3d", "--no-due"],
         &["edit", "1", "--link", "ENG-245", "--no-link"],
         &["snooze"],
+        &["done"],
+        &["done", "1", "-"],
+        &["done", "-", "-"],
+        &["done", "1", "nope"],
+        &["delete", "-"],
+        &["today", "1", "2", "-p", "home"],
+        &["-p", "home", "today", "-"],
+        &["edit", "1", "2", "--title", "Two"],
+        &["edit", "1", "2", "--link", "ENG-1"],
+        &["edit", "-", "--title", "Two"],
+        &["show", "1", "2"],
+        &["show", "-"],
+        &["next", "-"],
+        &["rank", "-", "p1"],
     ] {
         donna.text(args, 2);
     }
@@ -857,4 +878,134 @@ fn moving_an_item_does_not_touch_it() {
     set_attention(&donna, "last_touched = '2026-01-01T12:00:00Z'");
     donna.json(&["rank", "1", "p2", "-p", "garden"]);
     assert_eq!(donna.json(&["show", "1"])["group"], "stale");
+}
+
+/// Adds a task for each title, from `task:1`.
+fn add_all(donna: &Donna, titles: &[&str]) {
+    for title in titles {
+        donna.json(&["add", title]);
+    }
+}
+
+fn refs(items: &Value) -> Vec<&str> {
+    items.as_array().unwrap().iter().map(|item| item["ref"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn several_tasks_change_together_or_not_at_all() {
+    let donna = Donna::new();
+    add_all(&donna, &["Paint the gate", "Oil the gate", "Buy milk", "Sort photos"]);
+    let before = donna.json(&["export"])["attention"].clone();
+
+    for args in [
+        &["done", "1", "2", "9"][..],
+        &["soon", "1", "9"],
+        &["reopen", "1", "9"],
+        &["edit", "1", "9", "--due", "3d"],
+        &["delete", "1", "2", "9"],
+    ] {
+        let (stdout, stderr) = donna.text(args, 1);
+        assert_eq!(stdout, "", "{args:?}");
+        assert_eq!(stderr, "donna: task:9 does not exist\nNothing was changed.\n", "{args:?}");
+    }
+    // One task has no more to say.
+    assert_eq!(donna.text(&["done", "9"], 1).1, "donna: task:9 does not exist\n");
+    assert_eq!(donna.json(&["export"])["attention"], before);
+
+    assert_eq!(
+        donna.text(&["soon", "2", "1", "2"], 0).0,
+        "Set 2  Oil the gate  → SOON\nSet 1  Paint the gate  → SOON\n"
+    );
+    donna.text(&["edit", "1", "2", "-p", "garden", "--due", "30d"], 0);
+    assert_eq!(donna.json(&["list", "-p", "garden"])["items"].as_array().unwrap().len(), 2);
+    assert_eq!(donna.text(&["start", "1", "2"], 0).0.matches("Started").count(), 2);
+    assert_eq!(donna.text(&["done", "3", "4"], 0).0, "Done 3  Buy milk\nDone 4  Sort photos\n");
+    assert_eq!(
+        donna.text(&["done", "3", "1"], 0).0,
+        "Already done 3  Buy milk\nDone 1  garden: Paint the gate\n"
+    );
+    let error = donna.text(&["start", "2", "3"], 1).1;
+    assert!(error.contains("task:3 is already done"), "{error}");
+
+    let text = donna.text(&["delete", "2", "3"], 0).0;
+    assert!(text.starts_with("Deleted 2  garden: Oil the gate\nDeleted 3  Buy milk\n"), "{text}");
+    assert_eq!(text.matches("To add it again").count(), 1, "{text}");
+}
+
+#[test]
+fn waits_are_compared_once_for_all_the_tasks() {
+    let donna = Donna::new();
+    add_all(&donna, &["Buy paint", "Paint the gate", "Hang the sign"]);
+    donna.json(&["wait", "2", "1"]);
+    donna.json(&["wait", "3", "2"]);
+    // Task 2 waited on task 1, but it is finished too.
+    let expected = "Done 1  Buy paint\nDone 2  Paint the gate\n\
+                    Ready 3  Hang the sign  → TODAY, task:2 is done\n";
+    assert_eq!(donna.text(&["done", "1", "2"], 0).0, expected);
+    let text = donna.text(&["reopen", "2", "1"], 0).0;
+    let expected = "Reopened 2  Paint the gate  → WAITING, task:1\n\
+                    Reopened 1  Buy paint  → NEW\n\
+                    Waiting 3  Hang the sign  → WAITING, task:2\n";
+    assert_eq!(text, expected);
+    let deleted = donna.json(&["delete", "1", "2"]);
+    assert_eq!(refs(&deleted["items"]), ["task:1", "task:2"]);
+    assert_eq!(refs(&deleted["released"]), ["task:3"]);
+}
+
+#[test]
+fn a_command_reads_the_output_of_another() {
+    let donna = Donna::new();
+    add_all(&donna, &["Paint the gate", "Oil the gate", "Buy 3. milk", "Sort photos"]);
+    donna.text(&["edit", "1", "2", "-p", "garden"], 0);
+    donna.text(&["today", "2", "3"], 0);
+    donna.text(&["done", "4"], 0);
+    for (source, expected) in [
+        (&["find", "gate"][..], &["task:2", "task:1"][..]),
+        (&["list"], &["task:2", "task:3", "task:1"]),
+        (&["list", "-p", "garden"], &["task:1", "task:2"]),
+        (&["next"], &["task:2"]),
+    ] {
+        let rows = donna.text(source, 0).0;
+        let (stdout, _) = donna.pipe(&rows, &["edit", "-", "--no-due", "--json"], 0);
+        let edited: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(refs(&edited["items"]), expected, "{rows}");
+    }
+    // `history` has the finished task, and `today` has it too, below the open ones.
+    let rows = donna.text(&["history"], 0).0;
+    assert!(donna.pipe(&rows, &["done", "-"], 0).0.starts_with("Already done 4"));
+    let rows = donna.text(&[], 0).0;
+    assert_eq!(donna.pipe(&rows, &["done", "-"], 0).0.lines().count(), 3, "{rows}");
+
+    let (_, stderr) = donna.pipe("  Nothing matches.\n", &["reopen", "-"], 1);
+    assert_eq!(stderr, "donna: no task in the input\n");
+    let (_, stderr) = donna.pipe("", &["soon", "-"], 1);
+    assert_eq!(stderr, "donna: no task in the input\n");
+    let text = donna.pipe("task:2\n3\n", &["reopen", "-"], 0).0;
+    assert_eq!(text.matches("Reopened").count(), 2, "{text}");
+    let text = donna.pipe("2\n3\n", &["snooze", "-", "3d"], 0).0;
+    assert_eq!(text.matches("→ SNOOZED, for 3 days").count(), 2, "{text}");
+    let text = donna.pipe("2\n3\n", &["wait", "-", "1"], 0).0;
+    assert_eq!(text.matches("Waiting").count(), 2, "{text}");
+}
+
+#[test]
+fn the_shape_of_the_json_follows_what_was_typed() {
+    let donna = Donna::new();
+    add_all(&donna, &["a", "b", "c"]);
+    let one = donna.json(&["done", "1"]);
+    assert_eq!((&one["ref"], &one["released"]), (&"task:1".into(), &serde_json::json!([])));
+    assert!(one.get("items").is_none());
+    assert_eq!(refs(&donna.json(&["done", "2", "3"])["items"]), ["task:2", "task:3"]);
+    // One task in a pipe still gives a list.
+    for (args, field) in [
+        (&["reopen", "-"][..], Some("held")),
+        (&["soon", "-"], None),
+        (&["done", "-"], Some("released")),
+    ] {
+        let args = [args, &["--json"]].concat();
+        let result: Value = serde_json::from_str(&donna.pipe("1\n", &args, 0).0).unwrap();
+        assert_eq!(refs(&result["items"]), ["task:1"], "{args:?}");
+        assert!(field.is_none_or(|field| result[field].is_array()), "{args:?}");
+        assert!(result["items"][0].get("released").is_none(), "{args:?}");
+    }
 }
