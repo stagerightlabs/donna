@@ -486,6 +486,15 @@ impl App {
         self.move_to(item_ref, Place(1), None)
     }
 
+    /// Plans an item for today, as the last one in TODAY.
+    pub fn put_last(&mut self, item_ref: &ItemRef) -> Result<Entry> {
+        Store::batch(self, |app| {
+            app.choose(item_ref, Choice::Today)?;
+            app.move_to(item_ref, Place(usize::MAX), None)?;
+            app.show(item_ref)
+        })
+    }
+
     pub fn snooze(&mut self, item_ref: &ItemRef, when: When) -> Result<Entry> {
         self.change(item_ref, |item, now| {
             let back = when.on(now.date())?;
