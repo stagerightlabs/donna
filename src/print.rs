@@ -9,9 +9,9 @@ use jiff::tz::TimeZone;
 
 use crate::app::{Deleted, Entry, Finished, Found, History, Outcome, Projects, Reopened};
 use crate::item::{Item, Place, Progress, Project};
+use crate::paths::from_home;
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
-use crate::walk::from_home;
 
 const INDENT: usize = 2;
 /// Between the number, the place and the title.
@@ -500,7 +500,7 @@ pub fn details(out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<
         field("Project", &project.to_string())?;
     }
     if let Some(link) = &item.link {
-        field("Link", link)?;
+        field("Link", &from_home(link.clone()))?;
     }
     if let Some(verdict) = &entry.verdict {
         field("Group", &format!("{} ({})", verdict.group.name(), verdict.reason))?;

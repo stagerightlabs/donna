@@ -1127,3 +1127,48 @@ fn copy_uses_the_clipboard_program_of_the_desktop() {
         assert_eq!(with_clipboard(&donna, programs, desktop, &["copy", "1", "--json"], 1).0, "");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_has_one_link_however_it_was_typed() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join("plans")).unwrap();
+    std::fs::write(home.join("plans/a.md"), "").unwrap();
+    std::os::unix::fs::symlink(home.join("plans"), home.join("alias")).unwrap();
+    let in_home = |args: &[&str]| {
+        let output = donna.command(args).env("HOME", &home).assert().success().get_output().clone();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let link =
+        |text: &str| -> Value { serde_json::from_str::<Value>(text).unwrap()["link"].clone() };
+    donna.json(&["add", "Build a kite"]);
+    let file = home.join("plans/a.md").display().to_string();
+    for typed in ["plans/a.md", "plans/../plans/a.md", "alias/a.md", "~/plans/a.md", &file] {
+        let edited = link(&in_home(&["edit", "1", "--link", typed, "--json"]));
+        assert_eq!(edited, file.as_str(), "{typed}");
+    }
+    // Text has the short form, and JSON has the whole path.
+    assert!(in_home(&["show", "1"]).contains("Link     ~/plans/a.md\n"));
+    assert_eq!(link(&in_home(&["show", "1", "--json"])), file.as_str());
+    let folder = link(&in_home(&["edit", "1", "--link", "plans/", "--json"]));
+    assert_eq!(folder, home.join("plans").to_str().unwrap());
+
+    // An older version could save these. Only whole paths change.
+    let mut backup = donna.json(&["export"]);
+    for (saved, expected) in [
+        (home.join("alias/a.md").to_str().unwrap(), file.as_str()),
+        ("~/plans/", home.join("plans").to_str().unwrap()),
+        // There is a folder with this name here, but that is a coincidence.
+        ("plans", "plans"),
+        ("./plans", "./plans"),
+        ("ENG-245", "ENG-245"),
+    ] {
+        backup["tasks"][0]["link"] = saved.into();
+        let new = Donna::new();
+        let mut import = new.command(&["import", "-"]);
+        import.env("HOME", &home).current_dir(&home).write_stdin(backup.to_string());
+        import.assert().success();
+        assert_eq!(new.json(&["show", "1"])["link"], expected, "{saved}");
+    }
+}

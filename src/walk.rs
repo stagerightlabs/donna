@@ -1,7 +1,6 @@
 //! `donna triage`: shows one item at a time and saves each answer at once.
 
 use std::io::Write;
-use std::path::Path;
 
 use anyhow::Result;
 
@@ -70,7 +69,7 @@ pub fn ask_each(
             continue;
         }
         writeln!(out, "  {}\n", style.dim(&format!("Task {} of {}", i + 1, queue.len())))?;
-        show(out, entry.clone(), style)?;
+        print::details(out, &entry, style)?;
         if !ask(app, &entry, input, out, style)? {
             return Ok(false);
         }
@@ -86,21 +85,6 @@ pub fn stopped(out: &mut impl Write) -> Result<()> {
 
 pub fn needs_triage(entry: &Entry) -> bool {
     matches!(entry.group(), Some(Group::New | Group::Stale))
-}
-
-fn show(out: &mut impl Write, mut entry: Entry, style: Style) -> Result<()> {
-    entry.item.link = entry.item.link.map(from_home);
-    print::details(out, &entry, style)?;
-    Ok(())
-}
-
-/// Prints a path in the home folder with `~`.
-pub(crate) fn from_home(link: String) -> String {
-    let home = dirs::home_dir();
-    match home.as_ref().and_then(|home| Path::new(&link).strip_prefix(home).ok()) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => link,
-    }
 }
 
 fn keys(style: Style) -> String {
@@ -147,7 +131,7 @@ fn ask(
                 let Some(text) = input.line(out, "  Project (empty for none): ")? else { continue };
                 writeln!(out)?;
                 match file(app, item_ref, &text) {
-                    Ok(entry) => show(out, entry, style)?,
+                    Ok(entry) => print::details(out, &entry, style)?,
                     Err(e) => writeln!(out, "  {e:#}")?,
                 }
                 continue;
@@ -303,15 +287,6 @@ mod tests {
         app.add("a", None, None, None, None).unwrap();
         let text = run(&mut app, "w", &[Some("ENG-9")]);
         assert!(text.contains("\n  Warning: no other task links to ENG-9"), "{text}");
-    }
-
-    #[test]
-    fn links_in_the_home_folder_are_short() {
-        let home = dirs::home_dir().unwrap();
-        assert_eq!(from_home(home.join("plans/kite.md").display().to_string()), "~/plans/kite.md");
-        for link in ["/elsewhere/kite.md", "ENG-245", "https://example.test/a"] {
-            assert_eq!(from_home(link.into()), link);
-        }
     }
 
     #[test]
