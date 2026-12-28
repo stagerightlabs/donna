@@ -1,0 +1,7 @@
+---
+source: tests/json.rs
+expression: "donna.pipe(backup, &[\"import\", \"-\"])"
+---
+{
+  "imported": 3
+}

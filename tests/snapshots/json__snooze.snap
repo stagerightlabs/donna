@@ -1,0 +1,22 @@
+---
+source: tests/json.rs
+expression: "donna.json(&[\"snooze\", \"9\", \"2d\"])"
+---
+{
+  "attention_at": "[today+2]",
+  "created_at": "[time]",
+  "done_at": null,
+  "due": null,
+  "group": "snoozed",
+  "last_touched": "[time]",
+  "link": null,
+  "planned_for": null,
+  "priority": null,
+  "progress": "not_started",
+  "project": null,
+  "reason": "snoozed for 2 days",
+  "ref": "task:9",
+  "title": "Call Sam",
+  "urgency": null,
+  "waiting_on": null
+}

@@ -1,0 +1,22 @@
+---
+source: tests/json.rs
+expression: "donna.json(&[\"add\", \"Call Sam\"])"
+---
+{
+  "attention_at": null,
+  "created_at": "[time]",
+  "done_at": null,
+  "due": null,
+  "group": "new",
+  "last_touched": "[time]",
+  "link": null,
+  "planned_for": null,
+  "priority": null,
+  "progress": "not_started",
+  "project": null,
+  "reason": "not triaged yet",
+  "ref": "task:9",
+  "title": "Call Sam",
+  "urgency": null,
+  "waiting_on": null
+}

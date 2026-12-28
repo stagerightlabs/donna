@@ -26,4 +26,5 @@ unicode-width = "0.2.3"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
+insta = { version = "1.49.0", default-features = false, features = ["json"] }
 tempfile = "3.27.0"

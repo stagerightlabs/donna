@@ -1,0 +1,44 @@
+---
+source: tests/json.rs
+expression: "donna.json(&[\"soon\", \"5\", \"6\"])"
+---
+{
+  "items": [
+    {
+      "attention_at": null,
+      "created_at": "[time]",
+      "done_at": null,
+      "due": null,
+      "group": "soon",
+      "last_touched": "[time]",
+      "link": null,
+      "planned_for": null,
+      "priority": null,
+      "progress": "not_started",
+      "project": null,
+      "reason": "marked soon",
+      "ref": "task:5",
+      "title": "Buy milk",
+      "urgency": "soon",
+      "waiting_on": null
+    },
+    {
+      "attention_at": null,
+      "created_at": "[time]",
+      "done_at": null,
+      "due": null,
+      "group": "soon",
+      "last_touched": "[time]",
+      "link": null,
+      "planned_for": null,
+      "priority": null,
+      "progress": "not_started",
+      "project": null,
+      "reason": "marked soon",
+      "ref": "task:6",
+      "title": "Build a kite",
+      "urgency": "soon",
+      "waiting_on": null
+    }
+  ]
+}
