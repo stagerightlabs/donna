@@ -14,6 +14,7 @@ use donna::item::{ItemRef, Place, Project};
 use donna::paths::Paths;
 use donna::plan::plan;
 use donna::print;
+use donna::sources::Sources;
 use donna::style::Style;
 use donna::terminal::Terminal;
 use donna::triage::Group;
@@ -342,6 +343,11 @@ enum Command {
         #[arg(value_name = "TASK", required = true, value_parser = typed_ref)]
         tasks: Vec<ItemRef>,
     },
+    /// Choose the folders that hold your markdown plans
+    Source {
+        #[command(subcommand)]
+        command: SourceCommand,
+    },
     /// Print every task as JSON, for a backup
     Export,
     /// Restore an export, when there are no tasks yet
@@ -351,13 +357,38 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum SourceCommand {
+    /// List the sources
+    List,
+    /// Add a source
+    Add {
+        #[command(subcommand)]
+        kind: NewSource,
+    },
+    /// Take a source off the list. Its files do not change
+    Remove {
+        /// The name that `donna source list` prints, or the path
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum NewSource {
+    /// Add a folder of markdown plans
+    Folder {
+        /// The path of the folder. The folders inside it count too
+        path: String,
+    },
+}
+
 /// How `donna -h` groups the commands. Clap can only print them as one list.
 const COMMAND_GROUPS: [(&str, &[&str]); 5] = [
     ("See", &["next", "list", "find", "show", "copy", "history", "projects"]),
     ("Decide", &["plan", "triage", "today", "soon", "later", "snooze", "wait"]),
     ("Work", &["start", "done", "reopen", "rank"]),
     ("Change", &["add", "edit", "delete"]),
-    ("Data", &["export", "import"]),
+    ("Data", &["source", "export", "import"]),
 ];
 
 /// The command line, with the help that the derive can't describe.
@@ -460,6 +491,9 @@ fn run(mut cli: Cli) -> Result<()> {
     // The style of a one-line result, or `None` for JSON.
     let text = (!cli.json).then_some(style);
     let paths = Paths::from_env()?;
+    if let Some(Command::Source { command }) = cli.command {
+        return change_sources(&mut out, &paths, command, text);
+    }
     let mut app = App::open(&paths)?;
 
     let default = Command::Today { tasks: Vec::new(), scope: Scope { project: None } };
@@ -620,6 +654,7 @@ fn run(mut cli: Cli) -> Result<()> {
                 eprintln!("donna: warning: {warning}");
             }
         }
+        Command::Source { .. } => unreachable!("it ran before the database was opened"),
         Command::Export => {
             writeln!(out, "{}", serde_json::to_string_pretty(&app.export()?)?)?;
             // Else a full disk could go unnoticed.
@@ -635,6 +670,34 @@ fn run(mut cli: Cli) -> Result<()> {
                 writeln!(out, "Imported {count} {}", if count == 1 { "task" } else { "tasks" })?;
             }
         }
+    }
+    Ok(())
+}
+
+/// `style` is `None` for JSON.
+fn change_sources(
+    out: &mut impl Write,
+    paths: &Paths,
+    command: SourceCommand,
+    style: Option<Style>,
+) -> Result<()> {
+    let mut sources = Sources::open(&paths.sources)?;
+    let (result, folder) = match command {
+        SourceCommand::List => {
+            match style {
+                Some(style) => print::sources(out, sources.folders(), style)?,
+                None => writeln!(out, "{}", json!({ "folders": sources.folders() }))?,
+            }
+            return Ok(());
+        }
+        SourceCommand::Add { kind: NewSource::Folder { path } } => {
+            ("Added", sources.add_folder(&path)?)
+        }
+        SourceCommand::Remove { name } => ("Removed", sources.remove(&name)?),
+    };
+    match style {
+        Some(_) => writeln!(out, "{result} {}", folder.path.display())?,
+        None => writeln!(out, "{}", json!(folder))?,
     }
     Ok(())
 }
@@ -826,8 +889,19 @@ mod tests {
 
     #[test]
     fn the_help_describes_everything() {
+        /// Checks the commands inside a command, such as `source add folder`.
+        fn check_inner(command: &clap::Command) {
+            for sub in command.get_subcommands().filter(|sub| sub.get_name() != "help") {
+                assert!(sub.get_about().is_some(), "{}", sub.get_name());
+                for arg in sub.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                    assert!(arg.get_help().is_some(), "{}: {}", sub.get_name(), arg.get_id());
+                }
+                check_inner(sub);
+            }
+        }
         let mut command = command();
         command.build();
+        check_inner(&command);
         for sub in command.get_subcommands_mut().filter(|sub| sub.get_name() != "help") {
             let name = sub.get_name().to_owned();
             assert!(sub.get_about().is_some(), "{name}");

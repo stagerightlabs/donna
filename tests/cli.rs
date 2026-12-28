@@ -1187,3 +1187,49 @@ fn a_file_has_one_link_however_it_was_typed() {
         assert_eq!(new.json(&["show", "1"])["link"], expected, "{saved}");
     }
 }
+
+#[test]
+fn sources_are_listed_added_and_removed() {
+    let donna = Donna::new();
+    let empty = donna.text(&["source", "list"], 0).0;
+    assert!(
+        empty.contains("no sources yet") && empty.contains("donna source add folder"),
+        "{empty}"
+    );
+    let home = donna.home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("plans/inner")).unwrap();
+    std::fs::create_dir(home.join("work")).unwrap();
+
+    let path = home.join("plans");
+    let (text, _) = donna.text(&["source", "add", "folder", "plans/"], 0);
+    assert_eq!(text, format!("Added {}\n", path.display()));
+    let work = donna.json(&["source", "add", "folder", "work"]);
+    let expected = serde_json::json!({ "name": "work", "path": home.join("work"), "exists": true });
+    assert_eq!(work, expected);
+    let error = donna.text(&["source", "add", "folder", "plans/inner"], 1).1;
+    assert!(error.contains("is inside") && error.starts_with("donna: "), "{error}");
+    donna.text(&["source", "add", "folder", "nowhere"], 1);
+
+    std::fs::remove_dir(home.join("work")).unwrap();
+    let list = donna.text(&["source", "list"], 0).0;
+    let rows: Vec<_> = list.lines().collect();
+    assert!(rows[0].starts_with("  plans   ") && !rows[0].contains("missing"), "{list}");
+    assert!(rows[1].starts_with("  work    ") && rows[1].ends_with("   missing"), "{list}");
+
+    assert_eq!(donna.json(&["source", "remove", "work"])["name"], "work");
+    assert!(donna.text(&["source", "remove", "work"], 1).1.contains("donna source list"));
+    let folders = donna.json(&["source", "list"])["folders"].clone();
+    assert_eq!(folders.as_array().unwrap().len(), 1);
+    for args in [&["source"][..], &["source", "add"], &["-p", "home", "source", "list"]] {
+        donna.text(args, 2);
+    }
+
+    // It only needs the list. A mistake in it names the file.
+    assert!(!home.join("donna.db").exists());
+    std::fs::write(home.join("sources.toml"), "[[folder]]\npath = 'plans'\n").unwrap();
+    let error = donna.text(&["source", "list"], 1).1;
+    assert!(
+        error.contains("sources.toml has a mistake") && error.contains("must start"),
+        "{error}"
+    );
+}

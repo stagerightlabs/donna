@@ -23,7 +23,7 @@ cargo install --path .    # installs `donna` to ~/.cargo/bin
 
 ## Your tasks
 
-Donna keeps the tasks in `~/.local/share/donna/donna.db`. Set `DONNA_HOME` to a folder to keep them there instead. There are no settings.
+Donna keeps the tasks in `~/.local/share/donna/donna.db`. Set `DONNA_HOME` to a folder to keep everything there instead.
 
 ## Development
 

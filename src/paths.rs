@@ -8,10 +8,12 @@ use anyhow::{Context, Result, bail};
 #[derive(Debug, PartialEq)]
 pub struct Paths {
     pub database: PathBuf,
+    /// Lists the folders to read. See `Sources`.
+    pub sources: PathBuf,
 }
 
 impl Paths {
-    /// Uses `DONNA_HOME` when it is set, else the XDG data folder.
+    /// Uses `DONNA_HOME` when it is set, else the XDG folders for data and settings.
     pub fn from_env() -> Result<Self> {
         match std::env::var_os("DONNA_HOME") {
             Some(home) => Self::in_home(home),
@@ -19,6 +21,9 @@ impl Paths {
                 database: dirs::data_dir()
                     .context("no data folder for this user")?
                     .join("donna/donna.db"),
+                sources: dirs::config_dir()
+                    .context("no settings folder for this user")?
+                    .join("donna/sources.toml"),
             }),
         }
     }
@@ -29,7 +34,7 @@ impl Paths {
             bail!("DONNA_HOME is set but empty");
         }
         let home = PathBuf::from(home);
-        Ok(Self { database: home.join("donna.db") })
+        Ok(Self { database: home.join("donna.db"), sources: home.join("sources.toml") })
     }
 }
 
@@ -126,6 +131,7 @@ mod tests {
     fn donna_home_holds_the_database() {
         let paths = Paths::in_home("/tmp/x".into()).unwrap();
         assert_eq!(paths.database, PathBuf::from("/tmp/x/donna.db"));
+        assert_eq!(paths.sources, PathBuf::from("/tmp/x/sources.toml"));
         assert!(Paths::in_home("".into()).is_err());
     }
 }

@@ -270,6 +270,27 @@ donna export > ~/donna-$(date +%F-%H%M).json
 
 See [Your Data](data.md) for how to restore a backup and how to delete everything.
 
+## Choose your plan folders
+
+```bash
+donna source add folder ~/plans    # add a folder of markdown plans
+donna source list                  # the folders on the list
+donna source remove plans          # by its name, or its path
+```
+
+The list starts empty. **Donna only keeps the list for now:** it does not read the plans yet.
+
+- A folder counts with everything inside it, so a folder inside another source is refused.
+- Removing a source changes only the list, never the files.
+- A folder that was moved or deleted stays on the list, marked `missing`.
+
+You can also edit [`sources.toml`](data.md) by hand. Donna keeps your comments. Each path starts with `/` or `~/`:
+
+```toml
+[[folder]]
+path = "~/plans"
+```
+
 ## Use the tmux popups
 
 These keys come from Ryan's dotfiles, not from Donna.
