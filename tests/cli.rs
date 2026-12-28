@@ -1098,7 +1098,9 @@ fn copy_uses_the_clipboard_program_of_the_desktop() {
     let donna = Donna::new();
     donna.json(&["add", "Fix it", "--link", "ENG-245"]);
     let copied = donna.home.path().join("copied");
-    let named = |name: &str| format!("echo \"{name} $*\" > '{}'", copied.display());
+    // It must read its input, or Donna can find the pipe closed.
+    let named =
+        |name: &str| format!("/bin/cat > /dev/null; echo \"{name} $*\" > '{}'", copied.display());
     let (wl_copy, xclip, xsel) = (named("wl-copy"), named("xclip"), named("xsel"));
     let all = [("wl-copy", &*wl_copy), ("xclip", &*xclip), ("xsel", &*xsel)];
     let broken = [("wl-copy", "exit 3"), ("xclip", &*xclip)];
@@ -1126,6 +1128,19 @@ fn copy_uses_the_clipboard_program_of_the_desktop() {
         assert!(error.starts_with("donna: ") && error.contains(expected), "{error}");
         assert_eq!(with_clipboard(&donna, programs, desktop, &["copy", "1", "--json"], 1).0, "");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clipboard_program_that_stops_early_is_an_error() {
+    let donna = Donna::new();
+    // More than a pipe holds, so the write always fails.
+    let link = "a".repeat(100_000);
+    donna.json(&["add", "Fix it", "--link", &link]);
+    let programs = [("wl-copy", "exit 0")];
+    let (text, error) = with_clipboard(&donna, &programs, &["WAYLAND_DISPLAY"], &["copy", "1"], 1);
+    assert_eq!(text, format!("{link}\n"));
+    assert!(error.contains("wl-copy stopped before it had the whole text"), "{error}");
 }
 
 #[cfg(unix)]
