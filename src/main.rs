@@ -348,7 +348,7 @@ enum Command {
         #[command(subcommand)]
         command: SourceCommand,
     },
-    /// Print every task as JSON, for a backup
+    /// Print every task and doc as JSON, for a backup
     Export,
     /// Restore an export, when there are no tasks yet
     Import {
@@ -495,6 +495,12 @@ fn run(mut cli: Cli) -> Result<()> {
         return change_sources(&mut out, &paths, command, text);
     }
     let mut app = App::open(&paths)?;
+    // An import needs an empty database, and an export must not change anything.
+    if !matches!(cli.command, Some(Command::Export | Command::Import { .. })) {
+        for warning in app.scan(&paths)? {
+            eprintln!("donna: warning: {warning}");
+        }
+    }
 
     let default = Command::Today { tasks: Vec::new(), scope: Scope { project: None } };
     match cli.command.unwrap_or(default) {

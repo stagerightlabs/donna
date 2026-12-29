@@ -13,9 +13,11 @@ use rusqlite::{
     params,
 };
 
-use crate::backup::{AttentionRecord, Backup, TaskRecord};
+use crate::backup::{AttentionRecord, Backup, DocRecord, Records, TaskRecord};
 use crate::blockers::{Blockers, TaskState, saved_ref};
+use crate::docs::{self, Doc, DocFile, Scan};
 use crate::item::{Attention, Item, ItemRef, Progress, Project, Urgency};
+use crate::paths::from_home;
 
 /// Migration N takes the database from version N to N + 1. Only add to the end.
 const MIGRATIONS: &[&str] = &[
@@ -72,13 +74,54 @@ const MIGRATIONS: &[&str] = &[
     ) AS numbered
     WHERE attention.ref = numbered.ref;
 ",
+    // An identity is empty when the disk can't tell a file from another one. See `docs.rs`.
+    "
+    CREATE TABLE docs (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        path        TEXT NOT NULL,
+        title       TEXT NOT NULL,
+        folder      TEXT,
+        created_at  TEXT NOT NULL,
+        done_at     TEXT,
+        gone_at     TEXT,
+        in_progress INTEGER NOT NULL DEFAULT 0 CHECK (in_progress IN (0, 1))
+    ) STRICT;
+    CREATE TABLE doc_files (
+        doc      INTEGER NOT NULL REFERENCES docs (id),
+        path     TEXT NOT NULL,
+        identity TEXT,
+        PRIMARY KEY (doc, path)
+    ) STRICT;
+",
 ];
 
-const SELECT_TASK: &str = "
-    SELECT t.id, t.title, t.link, t.created_at, t.done_at, t.in_progress,
-           a.due, a.planned_for, a.attention_at, a.urgency, a.waiting_on, a.project, a.last_touched,
-           a.position
-    FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id";
+/// Tasks and docs in one shape.
+const ITEMS: &str = "
+    (SELECT 'task:' || id AS ref, 0 AS kind, id, title, link, created_at, done_at, in_progress
+     FROM tasks
+     UNION ALL
+     SELECT 'doc:' || id, 1, id, title, path, created_at, done_at, in_progress FROM docs)";
+
+/// A doc whose folder is not a source any more has no position. It is hidden until the folder is
+/// a source again.
+const IS_OPEN: &str = "i.done_at IS NULL AND a.position IS NOT NULL";
+
+fn select_items(rest: &str) -> String {
+    format!(
+        "SELECT i.ref, i.title, i.link, i.created_at, i.done_at, i.in_progress,
+                a.due, a.planned_for, a.attention_at, a.urgency, a.waiting_on, a.project,
+                a.last_touched, a.position
+         FROM {ITEMS} i JOIN attention a ON a.ref = i.ref {rest}"
+    )
+}
+
+/// The table that has the item, and its number there.
+fn table(item_ref: &ItemRef) -> (&'static str, i64) {
+    match item_ref {
+        ItemRef::Task(id) => ("tasks", *id),
+        ItemRef::Doc(id) => ("docs", *id),
+    }
+}
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -185,36 +228,34 @@ impl Store {
             params![title, link, created_at.to_string()],
         )?;
         let item_ref = ItemRef::Task(tx.last_insert_rowid());
-        let last: i64 =
-            tx.query_row("SELECT coalesce(max(position), 0) FROM attention", [], |row| row.get(0))?;
-        let attention = Attention { position: Some(last + 1), ..attention.clone() };
+        let attention = Attention { position: Some(bottom(&tx)?), ..attention.clone() };
         save_attention(&tx, &item_ref, &attention)?;
         tx.commit()?;
-        self.task(&item_ref)?.context("the new task is missing")
+        self.item(&item_ref)?.context("the new task is missing")
     }
 
-    /// Open tasks, in their shared order.
-    pub fn open_tasks(&self) -> Result<Vec<Item>> {
-        find_open_tasks(&self.conn)
+    /// Open tasks and docs, in their shared order.
+    pub fn open_items(&self) -> Result<Vec<Item>> {
+        find_open_items(&self.conn)
     }
 
-    /// Finished tasks, the newest first.
-    pub fn finished_tasks(&self) -> Result<Vec<Item>> {
+    /// Finished tasks and docs, the newest first.
+    pub fn finished_items(&self) -> Result<Vec<Item>> {
         let query =
-            format!("{SELECT_TASK} WHERE t.done_at IS NOT NULL ORDER BY t.done_at DESC, t.id DESC");
+            select_items("WHERE i.done_at IS NOT NULL ORDER BY i.done_at DESC, i.kind, i.id DESC");
         let mut query = self.conn.prepare(&query)?;
-        let items = query.query_map([], read_task)?.collect::<Result<_, _>>()?;
+        let items = query.query_map([], read_item)?.collect::<Result<_, _>>()?;
         Ok(items)
     }
 
-    /// Lets `change` put the open tasks in a new order, inside one write lock.
+    /// Lets `change` put the open items in a new order, inside one write lock.
     /// It must return the ref of each one. Nothing is saved when it fails.
     pub fn reorder(
         &mut self,
         change: impl FnOnce(Vec<Item>) -> Result<Vec<ItemRef>>,
     ) -> Result<()> {
         let tx = Write::begin(&mut self.conn)?;
-        let order = change(find_open_tasks(&tx)?)?;
+        let order = change(find_open_items(&tx)?)?;
         for (i, item_ref) in order.iter().enumerate() {
             tx.execute(
                 "UPDATE attention SET position = ?2 WHERE ref = ?1",
@@ -225,39 +266,46 @@ impl Store {
         Ok(())
     }
 
-    pub fn task(&self, item_ref: &ItemRef) -> Result<Option<Item>> {
-        find_task(&self.conn, item_ref)
+    /// Returns `None` for a doc that is hidden, too.
+    pub fn item(&self, item_ref: &ItemRef) -> Result<Option<Item>> {
+        find_item(&self.conn, item_ref)
     }
 
-    /// Lets `change` edit a task's title, link, progress and attention record, inside one
-    /// write lock.
-    /// Nothing is saved when it fails. Returns `None` when the task does not exist.
-    pub fn update_task(
+    /// Lets `change` edit an item's title, link, progress and attention record, inside one
+    /// write lock. The title and link of a doc come from its file, so they are not saved here.
+    /// Nothing is saved when it fails. Returns `None` when the item does not exist.
+    pub fn update_item(
         &mut self,
         item_ref: &ItemRef,
         change: impl FnOnce(&mut Item) -> Result<()>,
     ) -> Result<Option<Item>> {
-        let ItemRef::Task(id) = item_ref;
         let tx = Write::begin(&mut self.conn)?;
-        let Some(mut item) = find_task(&tx, item_ref)? else {
+        let Some(mut item) = find_item(&tx, item_ref)? else {
             return Ok(None);
         };
         change(&mut item)?;
+        let (table, id) = table(item_ref);
         tx.execute(
-            "UPDATE tasks SET title = ?2, link = ?3, in_progress = ?4 WHERE id = ?1",
-            params![id, item.title, item.link, item.progress == Progress::InProgress],
+            &format!("UPDATE {table} SET in_progress = ?2 WHERE id = ?1"),
+            params![id, item.progress == Progress::InProgress],
         )?;
+        if let ItemRef::Task(id) = item_ref {
+            tx.execute(
+                "UPDATE tasks SET title = ?2, link = ?3 WHERE id = ?1",
+                params![id, item.title, item.link],
+            )?;
+        }
         save_attention(&tx, item_ref, &item.attention)?;
         tx.commit()?;
         Ok(Some(item))
     }
 
-    /// Returns false when the task does not exist or was already done.
-    pub fn finish_task(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
-        let ItemRef::Task(id) = item_ref;
+    /// Returns false when the item does not exist or was already done.
+    pub fn finish_item(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
+        let (table, id) = table(item_ref);
         let tx = Write::begin(&mut self.conn)?;
         let changed = tx.execute(
-            "UPDATE tasks SET done_at = ?2 WHERE id = ?1 AND done_at IS NULL",
+            &format!("UPDATE {table} SET done_at = ?2 WHERE id = ?1 AND done_at IS NULL"),
             params![id, now.to_string()],
         )?;
         if changed == 1 {
@@ -270,13 +318,22 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Opens a finished task again, at the bottom of the order.
-    /// Returns false when the task does not exist or is open.
-    pub fn reopen_task(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
-        let ItemRef::Task(id) = item_ref;
+    /// Opens a finished item again, at the bottom of the order. Fails for a doc with no files,
+    /// because the next scan would close it again.
+    /// Returns false when the item does not exist or is open.
+    pub fn reopen_item(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
+        let (table, id) = table(item_ref);
         let tx = Write::begin(&mut self.conn)?;
+        if let ItemRef::Doc(id) = item_ref {
+            let gone = "SELECT path FROM docs WHERE id = ?1 AND gone_at IS NOT NULL";
+            let gone: Option<String> = tx.query_row(gone, [id], |row| row.get(0)).optional()?;
+            if let Some(path) = gone {
+                let path = from_home(path);
+                bail!("the files of {item_ref} are gone. To bring it back, restore {path}");
+            }
+        }
         let changed = tx.execute(
-            "UPDATE tasks SET done_at = NULL WHERE id = ?1 AND done_at IS NOT NULL",
+            &format!("UPDATE {table} SET done_at = NULL WHERE id = ?1 AND done_at IS NOT NULL"),
             [id],
         )?;
         if changed == 1 {
@@ -293,7 +350,7 @@ impl Store {
 
     /// Removes a task and its attention record. Returns false when the task does not exist.
     pub fn delete_task(&mut self, item_ref: &ItemRef) -> Result<bool> {
-        let ItemRef::Task(id) = item_ref;
+        let ItemRef::Task(id) = item_ref else { bail!("{item_ref} is not a task") };
         let tx = Write::begin(&mut self.conn)?;
         let changed = tx.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM attention WHERE ref = ?1", [item_ref.to_string()])?;
@@ -301,15 +358,15 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// What waits need to know about every task, from the oldest to the newest.
+    /// What waits need to know about every task and doc, from the oldest to the newest.
     pub fn blockers(&self) -> Result<Blockers> {
-        let mut query = self.conn.prepare(
-            "SELECT t.id, t.link, a.waiting_on, t.done_at IS NOT NULL
-             FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id ORDER BY t.id",
-        )?;
+        let mut query = self.conn.prepare(&format!(
+            "SELECT i.ref, iif(i.kind = 0, i.link, NULL), a.waiting_on, i.done_at IS NOT NULL
+                 FROM {ITEMS} i JOIN attention a ON a.ref = i.ref ORDER BY i.kind, i.id"
+        ))?;
         let tasks = query.query_map([], |row| {
             Ok(TaskState {
-                item_ref: ItemRef::Task(row.get(0)?),
+                item_ref: parse(row, 0, str::parse)?,
                 link: row.get(1)?,
                 waiting_on: row.get(2)?,
                 is_done: row.get(3)?,
@@ -318,19 +375,48 @@ impl Store {
         Ok(Blockers::new(tasks.collect::<Result<_, _>>()?))
     }
 
-    /// The names of the projects, in order. Finished tasks count only when `all` is set.
+    /// The names of the projects, in order. Finished items count only when `all` is set.
     pub fn projects(&self, all: bool) -> Result<Vec<Project>> {
-        let mut query = self.conn.prepare(
-            "SELECT DISTINCT a.project FROM tasks t JOIN attention a ON a.ref = 'task:' || t.id
-             WHERE a.project IS NOT NULL AND (?1 OR t.done_at IS NULL) ORDER BY a.project",
-        )?;
+        let mut query = self.conn.prepare(&format!(
+            "SELECT DISTINCT a.project FROM {ITEMS} i JOIN attention a ON a.ref = i.ref
+                 WHERE a.project IS NOT NULL AND (?1 OR {IS_OPEN}) ORDER BY a.project"
+        ))?;
         let projects =
             query.query_map([all], |row| parse(row, 0, str::parse))?.collect::<Result<_, _>>()?;
         Ok(projects)
     }
 
-    /// Every task and attention record, as they are at one moment.
-    pub fn export(&self) -> Result<(Vec<TaskRecord>, Vec<AttentionRecord>)> {
+    /// Saves what a scan found. Most scans change nothing, and then this writes nothing.
+    pub fn update_docs(&mut self, scan: &Scan, now: Timestamp) -> Result<()> {
+        let known = find_docs(&self.conn)?;
+        if docs::update(&known, scan, now).0 == known {
+            return Ok(());
+        }
+        let tx = Write::begin(&mut self.conn)?;
+        // Another process can save the same scan first.
+        let known = find_docs(&tx)?;
+        let (docs, moves) = docs::update(&known, scan, now);
+        for (i, doc) in docs.iter().enumerate().filter(|(i, doc)| known.get(*i) != Some(doc)) {
+            let was_listed = known.get(i).is_some_and(|doc| doc.is_listed);
+            save_doc(&tx, doc, was_listed, now)?;
+        }
+        if !moves.is_empty() {
+            let links = tx
+                .prepare("SELECT id, link FROM tasks WHERE link IS NOT NULL")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<(i64, String)>, _>>()?;
+            for (id, link) in links {
+                if let Some(link) = docs::moved_link(&link, &moves) {
+                    tx.execute("UPDATE tasks SET link = ?2 WHERE id = ?1", params![id, link])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every task, doc and attention record, as they are at one moment.
+    pub fn export(&self) -> Result<Records> {
         let tx = self.conn.unchecked_transaction()?;
         let tasks = tx
             .prepare(
@@ -347,18 +433,35 @@ impl Store {
                 })
             })?
             .collect::<Result<_, _>>()?;
+        let docs = tx
+            .prepare(
+                "SELECT id, path, title, created_at, done_at, gone_at, in_progress
+                 FROM docs ORDER BY id",
+            )?
+            .query_map([], |row| {
+                Ok(DocRecord {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    title: row.get(2)?,
+                    created_at: parse(row, 3, str::parse)?,
+                    done_at: parse_optional(row, 4, str::parse)?,
+                    gone_at: parse_optional(row, 5, str::parse)?,
+                    in_progress: row.get(6)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
         // The length puts task:2 before task:10.
         let attention = tx
             .prepare(
                 "SELECT ref, due, planned_for, attention_at, urgency, waiting_on, project,
                         last_touched, position
-                 FROM attention ORDER BY length(ref), ref",
+                 FROM attention ORDER BY ref LIKE 'doc:%', length(ref), ref",
             )?
             .query_map([], |row| {
                 Ok(AttentionRecord::new(parse(row, 0, str::parse)?, read_attention(row, 1)?))
             })?
             .collect::<Result<_, _>>()?;
-        Ok((tasks, attention))
+        Ok(Records { tasks, docs, attention })
     }
 
     /// Fills an empty database, or changes nothing. Expects a backup that was checked.
@@ -366,17 +469,19 @@ impl Store {
         let path = self.conn.path().unwrap_or_default().to_owned();
         let tx = Write::begin(&mut self.conn)?;
         let used: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM tasks) OR EXISTS (SELECT 1 FROM attention)",
+            "SELECT EXISTS (SELECT 1 FROM tasks) OR EXISTS (SELECT 1 FROM docs)
+                 OR EXISTS (SELECT 1 FROM attention)",
             [],
             |row| row.get(0),
         )?;
         if used {
             bail!(
-                "import needs an empty database, and {path} has tasks. \
+                "import needs an empty database, and {path} has tasks or docs. \
                  Move it away first, with its -wal and -shm files."
             );
         }
-        for task in &backup.tasks {
+        let Backup { tasks, docs, attention, .. } = backup;
+        for task in tasks {
             tx.execute(
                 "INSERT INTO tasks (id, title, link, created_at, done_at, in_progress)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -390,12 +495,32 @@ impl Store {
                 ],
             )?;
         }
-        for record in &backup.attention {
+        // The next scan finds the files again by their paths.
+        for doc in docs {
+            tx.execute(
+                "INSERT INTO docs (id, path, title, created_at, done_at, gone_at, in_progress)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    doc.id,
+                    doc.path,
+                    doc.title,
+                    doc.created_at.to_string(),
+                    doc.done_at.map(|time| time.to_string()),
+                    doc.gone_at.map(|time| time.to_string()),
+                    doc.in_progress,
+                ],
+            )?;
+        }
+        for record in attention {
             save_attention(&tx, &record.item_ref, &record.attention())?;
         }
         // A wait can name a deleted task. A new task must not get that number.
-        let waits = backup.attention.iter().filter_map(|record| record.waiting_on.as_deref());
-        if let Some(ItemRef::Task(id)) = waits.filter_map(saved_ref).max() {
+        let waits = attention.iter().filter_map(|record| record.waiting_on.as_deref());
+        let deleted = waits.filter_map(saved_ref).filter_map(|item_ref| match item_ref {
+            ItemRef::Task(id) => Some(id),
+            ItemRef::Doc(_) => None,
+        });
+        if let Some(id) = deleted.max() {
             tx.execute("UPDATE sqlite_sequence SET seq = max(seq, ?1) WHERE name = 'tasks'", [id])?;
         }
         tx.commit()?;
@@ -463,21 +588,25 @@ fn save_attention(conn: &Connection, item_ref: &ItemRef, attention: &Attention) 
     Ok(())
 }
 
-fn find_open_tasks(conn: &Connection) -> Result<Vec<Item>> {
-    let query = format!("{SELECT_TASK} WHERE t.done_at IS NULL ORDER BY a.position, t.id");
-    let items = conn.prepare(&query)?.query_map([], read_task)?.collect::<Result<_, _>>()?;
+/// The position below every item.
+fn bottom(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT coalesce(max(position), 0) + 1 FROM attention", [], |row| row.get(0))
+}
+
+fn find_open_items(conn: &Connection) -> Result<Vec<Item>> {
+    let query = select_items(&format!("WHERE {IS_OPEN} ORDER BY a.position, i.kind, i.id"));
+    let items = conn.prepare(&query)?.query_map([], read_item)?.collect::<Result<_, _>>()?;
     Ok(items)
 }
 
-fn find_task(conn: &Connection, item_ref: &ItemRef) -> Result<Option<Item>> {
-    let ItemRef::Task(id) = item_ref;
-    let query = format!("{SELECT_TASK} WHERE t.id = ?1");
-    Ok(conn.query_row(&query, [id], read_task).optional()?)
+fn find_item(conn: &Connection, item_ref: &ItemRef) -> Result<Option<Item>> {
+    let query = select_items(&format!("WHERE i.ref = ?1 AND (i.done_at IS NOT NULL OR {IS_OPEN})"));
+    Ok(conn.query_row(&query, [item_ref.to_string()], read_item).optional()?)
 }
 
-fn read_task(row: &Row) -> rusqlite::Result<Item> {
+fn read_item(row: &Row) -> rusqlite::Result<Item> {
     Ok(Item {
-        item_ref: ItemRef::Task(row.get(0)?),
+        item_ref: parse(row, 0, str::parse)?,
         title: row.get(1)?,
         link: row.get(2)?,
         created_at: parse(row, 3, str::parse)?,
@@ -485,6 +614,81 @@ fn read_task(row: &Row) -> rusqlite::Result<Item> {
         progress: if row.get(5)? { Progress::InProgress } else { Progress::NotStarted },
         attention: read_attention(row, 6)?,
     })
+}
+
+fn find_docs(conn: &Connection) -> Result<Vec<Doc>> {
+    let mut docs = conn
+        .prepare(
+            "SELECT d.id, d.path, d.title, d.folder, d.done_at, d.gone_at, a.position IS NOT NULL
+             FROM docs d JOIN attention a ON a.ref = 'doc:' || d.id ORDER BY d.id",
+        )?
+        .query_map([], |row| {
+            Ok(Doc {
+                id: row.get(0)?,
+                place: docs::Place {
+                    path: row.get(1)?,
+                    title: row.get(2)?,
+                    folder: row.get(3)?,
+                    files: Vec::new(),
+                },
+                done_at: parse_optional(row, 4, str::parse)?,
+                gone_at: parse_optional(row, 5, str::parse)?,
+                is_listed: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut query =
+        conn.prepare("SELECT path, identity FROM doc_files WHERE doc = ?1 ORDER BY path")?;
+    for doc in &mut docs {
+        let files = query
+            .query_map([doc.id], |row| Ok(DocFile { path: row.get(0)?, identity: row.get(1)? }))?;
+        doc.place.files = files.collect::<Result<_, _>>()?;
+    }
+    Ok(docs)
+}
+
+/// Saves a doc that is new or that changed. A doc that starts to be listed goes to the bottom.
+fn save_doc(conn: &Connection, doc: &Doc, was_listed: bool, now: Timestamp) -> Result<()> {
+    let id = match doc.id {
+        Some(id) => id,
+        None => {
+            conn.execute(
+                "INSERT INTO docs (path, title, created_at) VALUES ('', '', ?1)",
+                [now.to_string()],
+            )?;
+            let id = conn.last_insert_rowid();
+            save_attention(conn, &ItemRef::Doc(id), &Attention::new(now))?;
+            id
+        }
+    };
+    let time = |time: Option<Timestamp>| time.map(|time| time.to_string());
+    conn.execute(
+        "UPDATE docs SET path = ?2, title = ?3, folder = ?4, done_at = ?5, gone_at = ?6
+         WHERE id = ?1",
+        params![
+            id,
+            doc.place.path,
+            doc.place.title,
+            doc.place.folder,
+            time(doc.done_at),
+            time(doc.gone_at)
+        ],
+    )?;
+    conn.execute("DELETE FROM doc_files WHERE doc = ?1", [id])?;
+    for file in &doc.place.files {
+        conn.execute(
+            "INSERT INTO doc_files (doc, path, identity) VALUES (?1, ?2, ?3)",
+            params![id, file.path, file.identity],
+        )?;
+    }
+    if was_listed != doc.is_listed {
+        let position = if doc.is_listed { Some(bottom(conn)?) } else { None };
+        conn.execute(
+            "UPDATE attention SET position = ?2 WHERE ref = ?1",
+            params![ItemRef::Doc(id).to_string(), position],
+        )?;
+    }
+    Ok(())
 }
 
 /// Reads the columns from `due` to `position`. `due` is column `first`.
@@ -545,16 +749,16 @@ mod tests {
         drop(store);
 
         let mut store = Store::open(&path).unwrap();
-        assert_eq!(store.open_tasks().unwrap()[0], first);
-        assert!(store.finish_task(&first.item_ref, finished).unwrap());
-        assert!(!store.finish_task(&first.item_ref, at("2026-02-01T00:00:00Z")).unwrap());
-        assert!(!store.finish_task(&ItemRef::Task(99), finished).unwrap());
+        assert_eq!(store.open_items().unwrap()[0], first);
+        assert!(store.finish_item(&first.item_ref, finished).unwrap());
+        assert!(!store.finish_item(&first.item_ref, at("2026-02-01T00:00:00Z")).unwrap());
+        assert!(!store.finish_item(&ItemRef::Task(99), finished).unwrap());
 
-        let done = store.task(&first.item_ref).unwrap().unwrap();
+        let done = store.item(&first.item_ref).unwrap().unwrap();
         assert_eq!((done.done_at, done.attention.last_touched), (Some(finished), finished));
-        let open: Vec<_> = store.open_tasks().unwrap().into_iter().map(|t| t.title).collect();
+        let open: Vec<_> = store.open_items().unwrap().into_iter().map(|t| t.title).collect();
         assert_eq!(open, ["second"]);
-        assert_eq!(store.task(&ItemRef::Task(99)).unwrap(), None);
+        assert_eq!(store.item(&ItemRef::Task(99)).unwrap(), None);
     }
 
     #[test]
@@ -574,7 +778,7 @@ mod tests {
             last_touched: at("2026-01-03T00:00:00Z"),
             position: Some(1),
         };
-        let updated = store.update_task(&added.item_ref, |item| {
+        let updated = store.update_item(&added.item_ref, |item| {
             item.title = "renamed".into();
             item.link = Some("ENG-1".into());
             item.progress = Progress::InProgress;
@@ -584,15 +788,15 @@ mod tests {
         let updated = updated.unwrap().unwrap();
         assert_eq!((&updated.attention, updated.progress), (&full, Progress::InProgress));
         assert_eq!((updated.title.as_str(), updated.link.as_deref()), ("renamed", Some("ENG-1")));
-        assert_eq!(store.task(&added.item_ref).unwrap().unwrap(), updated);
+        assert_eq!(store.item(&added.item_ref).unwrap().unwrap(), updated);
 
-        let failed = store.update_task(&added.item_ref, |item| {
+        let failed = store.update_item(&added.item_ref, |item| {
             item.attention.due = None;
             bail!("no")
         });
         assert!(failed.is_err());
-        assert_eq!(store.task(&added.item_ref).unwrap().unwrap(), updated);
-        assert_eq!(store.update_task(&ItemRef::Task(99), |_| Ok(())).unwrap(), None);
+        assert_eq!(store.item(&added.item_ref).unwrap().unwrap(), updated);
+        assert_eq!(store.update_item(&ItemRef::Task(99), |_| Ok(())).unwrap(), None);
     }
 
     #[test]
@@ -607,19 +811,19 @@ mod tests {
         let before = store.export().unwrap();
         // Every kind of write, and then a failure in the last one.
         let work = |store: &mut Store| {
-            store.finish_task(&ItemRef::Task(1), now)?;
-            store.reopen_task(&ItemRef::Task(1), now)?;
+            store.finish_item(&ItemRef::Task(1), now)?;
+            store.reopen_item(&ItemRef::Task(1), now)?;
             store.delete_task(&ItemRef::Task(2))?;
             store.add_task("d", None, now, &Attention::new(now))?;
             store.reorder(|items| Ok(items.into_iter().rev().map(|i| i.item_ref).collect()))?;
-            store.update_task(&ItemRef::Task(3), |item| {
+            store.update_item(&ItemRef::Task(3), |item| {
                 item.title = "renamed".into();
                 Ok(())
             })
         };
         let failed = Store::batch(&mut store, |store| {
             work(store)?;
-            store.update_task(&ItemRef::Task(1), |_| bail!("no"))
+            store.update_item(&ItemRef::Task(1), |_| bail!("no"))
         });
         assert_eq!(failed.unwrap_err().to_string(), "no");
         assert_eq!(store.export().unwrap(), before);
@@ -637,7 +841,7 @@ mod tests {
         Store::batch(&mut store, work).unwrap();
         assert_eq!(titles(&store), ["d", "a", "renamed"]);
         assert_eq!(titles(&Store::open(&path).unwrap()), ["d", "a", "renamed"]);
-        store.finish_task(&ItemRef::Task(1), now).unwrap();
+        store.finish_item(&ItemRef::Task(1), now).unwrap();
         assert_eq!(titles(&Store::open(&path).unwrap()), ["d", "renamed"]);
     }
 
@@ -655,7 +859,7 @@ mod tests {
         .unwrap();
         drop(old);
 
-        let items = Store::open(&path).unwrap().open_tasks().unwrap();
+        let items = Store::open(&path).unwrap().open_items().unwrap();
         assert_eq!((items.len(), items[0].title.as_str()), (1, "old"));
         assert_eq!(items[0].progress, Progress::NotStarted);
         let attention = Attention::new(at("2026-01-02T03:04:05Z"));
@@ -681,7 +885,7 @@ mod tests {
         .unwrap();
         drop(old);
 
-        let items = Store::open(&path).unwrap().open_tasks().unwrap();
+        let items = Store::open(&path).unwrap().open_items().unwrap();
         let touched = at("2026-01-05T12:00:00Z");
         let expected = Attention {
             due: Some("2026-02-01".parse().unwrap()),
@@ -706,8 +910,7 @@ mod tests {
         let now = jiff::ZonedDateTime::now();
         crate::fixtures::write(&dir.path().join("old"), 1, 40, &now).unwrap();
         let old = Store::open(&dir.path().join("old/donna.db")).unwrap();
-        let (tasks, attention) = old.export().unwrap();
-        let backup = Backup::new(now.timestamp(), tasks, attention);
+        let backup = Backup::new(now.timestamp(), old.export().unwrap());
         assert_eq!((backup.tasks.len(), backup.attention.len()), (40, 40));
 
         let text = serde_json::to_string(&backup).unwrap();
@@ -716,8 +919,8 @@ mod tests {
         for id in 1..=40 {
             let item_ref = ItemRef::Task(id);
             assert_eq!(
-                new.task(&item_ref).unwrap().unwrap(),
-                old.task(&item_ref).unwrap().unwrap()
+                new.item(&item_ref).unwrap().unwrap(),
+                old.item(&item_ref).unwrap().unwrap()
             );
         }
         let created = now.timestamp();
@@ -729,20 +932,20 @@ mod tests {
     fn an_import_needs_an_empty_database_and_saves_all_or_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("donna.db")).unwrap();
-        let mut backup = Backup::parse(include_str!("../tests/data/export-v2.json")).unwrap();
+        let mut backup = Backup::parse(include_str!("../tests/data/export-v3.json")).unwrap();
 
         // `parse` refuses this one, so it fails here only on the last task.
         let good = backup.clone();
         backup.tasks.push(backup.tasks[0].clone());
         assert!(store.import(&backup).is_err());
-        assert_eq!(store.export().unwrap(), (vec![], vec![]));
+        assert_eq!(store.export().unwrap(), Records::default());
 
         let created = at("2026-01-02T03:04:05Z");
         let task = store.add_task("done", None, created, &Attention::new(created)).unwrap();
-        store.finish_task(&task.item_ref, created).unwrap();
+        store.finish_item(&task.item_ref, created).unwrap();
         let before = store.export().unwrap();
         let error = store.import(&good).unwrap_err().to_string();
-        assert!(error.contains("donna.db has tasks"), "{error}");
+        assert!(error.contains("donna.db has tasks or docs"), "{error}");
         assert_eq!(store.export().unwrap(), before);
     }
 
@@ -772,11 +975,11 @@ mod tests {
 
         let store = Store::open(&path).unwrap();
         assert_eq!(titles(&store), ["e", "b", "a", "d"]);
-        assert_eq!(store.task(&ItemRef::Task(3)).unwrap().unwrap().attention.position, None);
+        assert_eq!(store.item(&ItemRef::Task(3)).unwrap().unwrap().attention.position, None);
     }
 
     fn titles(store: &Store) -> Vec<String> {
-        store.open_tasks().unwrap().into_iter().map(|item| item.title).collect()
+        store.open_items().unwrap().into_iter().map(|item| item.title).collect()
     }
 
     #[test]
@@ -792,10 +995,10 @@ mod tests {
         assert_eq!(titles(&store), ["c", "b", "a"]);
         assert!(store.reorder(|_| bail!("no")).is_err());
 
-        store.finish_task(&ItemRef::Task(3), created).unwrap();
+        store.finish_item(&ItemRef::Task(3), created).unwrap();
         store.add_task("d", None, created, &Attention::new(created)).unwrap();
         assert_eq!(titles(&store), ["b", "a", "d"]);
-        assert_eq!(store.task(&ItemRef::Task(3)).unwrap().unwrap().attention.position, None);
+        assert_eq!(store.item(&ItemRef::Task(3)).unwrap().unwrap().attention.position, None);
     }
 
     #[test]
@@ -824,7 +1027,7 @@ mod tests {
             }
         });
         // The turns add up to 50, and 50 turns of six items is the same as 2.
-        let items = Store::open(&path).unwrap().open_tasks().unwrap();
+        let items = Store::open(&path).unwrap().open_items().unwrap();
         let order: Vec<_> = items.iter().map(|item| item.item_ref.short()).collect();
         assert_eq!(order, ["3", "4", "5", "6", "1", "2"]);
         let positions: Vec<_> = items.iter().filter_map(|i| i.attention.position).collect();
@@ -838,6 +1041,76 @@ mod tests {
         Store::open(&path).unwrap().conn.pragma_update(None, "user_version", 99).unwrap();
         let error = format!("{:#}", Store::open(&path).err().unwrap());
         assert!(error.contains("newer Donna"), "{error}");
+    }
+
+    #[test]
+    fn a_doc_keeps_its_record_and_hides_with_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("plans");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let plan = "# Build a kite\n**Status**: Not started.\n";
+        std::fs::write(root.join("a/one.md"), plan).unwrap();
+        std::fs::write(root.join("b.md"), plan).unwrap();
+        let mut store = Store::open(&dir.path().join("donna.db")).unwrap();
+        let now = at("2026-01-02T03:04:05Z");
+        let link = root.join("a/notes.txt").to_str().unwrap().to_owned();
+        store.add_task("task", Some(&link), now, &Attention::new(now)).unwrap();
+        let scan = |store: &mut Store, roots: &[&Path], time: &str| {
+            let roots = roots.iter().map(|root| root.to_path_buf()).collect();
+            store.update_docs(&docs::scan(roots), at(time)).unwrap();
+        };
+        scan(&mut store, &[&root], "2026-01-03T00:00:00Z");
+        let refs = |store: &Store| -> Vec<String> {
+            store.open_items().unwrap().iter().map(|item| item.item_ref.to_string()).collect()
+        };
+        assert_eq!(refs(&store), ["task:1", "doc:1", "doc:2"]);
+        let due = Some("2026-02-01".parse().unwrap());
+        let set_due = |item: &mut Item| {
+            item.attention.due = due;
+            item.progress = Progress::InProgress;
+            Ok(())
+        };
+        store.update_item(&ItemRef::Doc(1), set_due).unwrap();
+
+        // Nothing is written when nothing changed.
+        let before = store.conn.total_changes();
+        scan(&mut store, &[&root], "2026-01-04T00:00:00Z");
+        assert_eq!(store.conn.total_changes(), before);
+
+        std::fs::rename(root.join("a"), root.join("z")).unwrap();
+        scan(&mut store, &[&root], "2026-01-05T00:00:00Z");
+        let doc = store.item(&ItemRef::Doc(1)).unwrap().unwrap();
+        assert_eq!((doc.attention.due, doc.progress), (due, Progress::InProgress));
+        assert_eq!(doc.link.as_deref(), root.join("z").to_str());
+        let task = store.item(&ItemRef::Task(1)).unwrap().unwrap();
+        assert_eq!(task.link.as_deref(), root.join("z/notes.txt").to_str());
+
+        scan(&mut store, &[], "2026-01-06T00:00:00Z");
+        assert_eq!(
+            (refs(&store), store.item(&ItemRef::Doc(1)).unwrap()),
+            (vec!["task:1".into()], None)
+        );
+        // A hidden doc is in a backup, and comes back with its record.
+        let backup = Backup::new(now, store.export().unwrap());
+        let backup = Backup::parse(&serde_json::to_string(&backup).unwrap()).unwrap();
+        let mut new = Store::open(&dir.path().join("new.db")).unwrap();
+        new.import(&backup).unwrap();
+        for store in [&mut store, &mut new] {
+            scan(store, &[&root], "2026-01-07T00:00:00Z");
+            assert_eq!(refs(store), ["task:1", "doc:1", "doc:2"]);
+            assert_eq!(store.item(&ItemRef::Doc(1)).unwrap().unwrap().attention.due, due);
+        }
+
+        std::fs::remove_file(root.join("b.md")).unwrap();
+        scan(&mut store, &[&root], "2026-01-08T00:00:00Z");
+        assert_eq!(refs(&store), ["task:1", "doc:1"]);
+        let error = store.reopen_item(&ItemRef::Doc(2), now).unwrap_err().to_string();
+        assert!(error.contains("the files of doc:2 are gone"), "{error}");
+        assert!(store.finish_item(&ItemRef::Doc(1), now).unwrap());
+        scan(&mut store, &[&root], "2026-01-09T00:00:00Z");
+        assert_eq!(refs(&store), ["task:1"]);
+        assert!(store.reopen_item(&ItemRef::Doc(1), now).unwrap());
+        assert_eq!(refs(&store), ["task:1", "doc:1"]);
     }
 
     #[test]
@@ -855,6 +1128,6 @@ mod tests {
                 });
             }
         });
-        assert_eq!(Store::open(&path).unwrap().open_tasks().unwrap().len(), 40);
+        assert_eq!(Store::open(&path).unwrap().open_items().unwrap().len(), 40);
     }
 }

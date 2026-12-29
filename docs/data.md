@@ -10,7 +10,7 @@ When `XDG_DATA_HOME` or `XDG_CONFIG_HOME` is set, it replaces `~/.local/share` o
 donna export > ~/donna-$(date +%F-%H%M).json
 ```
 
-The file holds every task, including finished and snoozed ones. It does not hold `sources.toml`, so copy that file yourself.
+The file holds every task, including finished and snoozed ones, and the deadlines and other choices for your docs. It does not hold the plan files or `sources.toml`, so copy those yourself.
 
 - **Use a new file name each time.** The shell empties the file before Donna starts, so a failed export over an old backup loses the backup.
 - **Export before you install a new version.** A new version can change the database so that the old one can't open it.
@@ -28,11 +28,11 @@ DONNA_HOME=$(mktemp -d) donna import ~/donna-2026-12-22-1930.json
 donna import ~/donna-2026-12-22-1930.json
 ```
 
-Import restores every task with its old number, or changes nothing when the file is damaged. It works only when Donna has no tasks, not even finished ones. To replace the tasks you have, back them up, [wipe them](#wipe-everything), and then import.
+Import restores every task with its old number, or changes nothing when the file is damaged. It works only when Donna has no tasks or docs, not even finished ones. On a new computer, import before you add a source or copy `sources.toml`. To replace the tasks you have, back them up, [wipe them](#wipe-everything), and then import.
 
 A newer Donna can read an older backup. An older Donna refuses a newer one.
 
-Links to files are full paths, so they can stop working on another computer.
+Links to files are full paths, so they can stop working on another computer. A doc is found again only when its file has the same full path. Don't rename plans between the import and the next command.
 
 ## Wipe everything
 

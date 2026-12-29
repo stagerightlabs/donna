@@ -671,7 +671,7 @@ fn a_bad_import_changes_nothing() {
 #[test]
 fn an_export_has_the_documented_fields() {
     let donna = Donna::new();
-    let original = include_str!("data/export-v2.json");
+    let original = include_str!("data/export-v3.json");
     donna.command(&["import", "-"]).write_stdin(original).assert().success();
     let mut exported = donna.json(&["export"]);
     let mut original: Value = serde_json::from_str(original).unwrap();
@@ -1232,4 +1232,69 @@ fn sources_are_listed_added_and_removed() {
         error.contains("sources.toml has a mistake") && error.contains("must start"),
         "{error}"
     );
+}
+
+#[test]
+fn plans_in_a_source_are_items() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    let plan = "# Build a kite\n\n**Status**: Not started.\n";
+    std::fs::create_dir_all(home.join("plans/shed")).unwrap();
+    std::fs::write(home.join("plans/kite.md"), plan).unwrap();
+    std::fs::write(home.join("plans/shed/one.md"), "# Paint the shed\n**Status:** Done.\n")
+        .unwrap();
+    std::fs::write(home.join("plans/note.md"), "# A note\n").unwrap();
+    donna.json(&["add", "Buy milk", "--link", "plans/shed/one.md"]);
+    donna.json(&["source", "add", "folder", "plans"]);
+
+    let list = donna.text(&["list"], 0).0;
+    assert!(list.contains("doc:1.  Build a kite ↗") && list.contains("doc:2.  Paint the shed ↗"));
+    assert!(list.contains("     1.  Buy milk") && !list.contains("A note"), "{list}");
+    let doc = donna.json(&["show", "doc:1"]);
+    assert_eq!((&doc["ref"], &doc["group"]), (&"doc:1".into(), &"new".into()));
+    assert_eq!(doc["link"], home.join("plans/kite.md").to_str().unwrap());
+
+    // The commands work on it, and it keeps its answers when the file moves.
+    donna.json(&["edit", "doc:1", "--due", "2099-01-31", "-p", "crafts"]);
+    donna.json(&["wait", "1", "doc:1"]);
+    donna.json(&["today", "doc:2"]);
+    assert_eq!(donna.json(&["next"])["ref"], "doc:2");
+    std::fs::rename(home.join("plans/kite.md"), home.join("plans/kite-2.md")).unwrap();
+    std::fs::rename(home.join("plans/shed"), home.join("plans/hut")).unwrap();
+    let doc = donna.json(&["show", "doc:1"]);
+    assert_eq!((&doc["due"], &doc["project"]), (&"2099-01-31".into(), &"crafts".into()));
+    assert_eq!(doc["link"], home.join("plans/kite-2.md").to_str().unwrap());
+    let link = donna.json(&["show", "1"])["link"].clone();
+    assert_eq!(link, home.join("plans/hut/one.md").to_str().unwrap());
+
+    for (args, expected) in [
+        (&["edit", "doc:1", "--title", "x"][..], "come from its file"),
+        (&["edit", "doc:1", "--no-link"], "come from its file"),
+        (&["delete", "doc:1"], "donna done doc:1"),
+        (&["show", "doc:9"], "doc:9 does not exist"),
+        (&["wait", "doc:1", "1"], "task:1 already waits on doc:1"),
+    ] {
+        let error = donna.text(args, 1).1;
+        assert!(error.contains(expected), "{args:?}: {error}");
+    }
+
+    // Finished work releases what waited on it. The file stays.
+    let done = donna.json(&["done", "doc:1"]);
+    assert_eq!(done["released"][0]["reason"], "doc:1 is done");
+    assert!(home.join("plans/kite-2.md").exists());
+    donna.json(&["reopen", "doc:1"]);
+    std::fs::remove_file(home.join("plans/kite-2.md")).unwrap();
+    assert!(donna.text(&["today"], 0).0.contains("Build a kite"));
+    assert!(donna.text(&["reopen", "doc:1"], 1).1.contains("the files of doc:1 are gone"));
+
+    // A problem with a source is a warning, and hides nothing.
+    std::fs::rename(home.join("plans"), home.join("away")).unwrap();
+    let (list, warning) = donna.text(&["list"], 0);
+    assert!(list.contains("Paint the shed") && warning.contains("plans is missing"), "{warning}");
+    std::fs::rename(home.join("away"), home.join("plans")).unwrap();
+    donna.json(&["source", "remove", "plans"]);
+    assert!(!donna.text(&["list", "--all"], 0).0.contains("Paint the shed"));
+    std::fs::write(home.join("sources.toml"), "nonsense").unwrap();
+    let (list, warning) = donna.text(&["list", "--all"], 0);
+    assert!(list.contains("Buy milk") && warning.contains("docs were not updated"), "{warning}");
 }
