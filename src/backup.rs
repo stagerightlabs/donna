@@ -14,17 +14,52 @@ use serde::{Deserialize, Serialize};
 use crate::app::one_line;
 use crate::item::{Attention, ItemRef, Project, Urgency};
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Backup<A = AttentionRecord> {
+pub struct Backup {
     format: u32,
     /// Says which release wrote the file. Import ignores the value.
     donna_version: String,
     exported_at: Timestamp,
     pub tasks: Vec<TaskRecord>,
-    pub attention: Vec<A>,
+    pub docs: Vec<DocRecord>,
+    pub attention: Vec<AttentionRecord>,
+}
+
+/// Everything in the database that a backup holds.
+#[derive(Debug, Default, PartialEq)]
+pub struct Records {
+    pub tasks: Vec<TaskRecord>,
+    pub docs: Vec<DocRecord>,
+    pub attention: Vec<AttentionRecord>,
+}
+
+/// Formats 1 and 2 had no docs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldBackup<A> {
+    #[serde(rename = "format")]
+    _format: u32,
+    donna_version: String,
+    exported_at: Timestamp,
+    tasks: Vec<TaskRecord>,
+    attention: Vec<A>,
+}
+
+impl<A: Into<AttentionRecord>> From<OldBackup<A>> for Backup {
+    fn from(old: OldBackup<A>) -> Self {
+        let attention = old.attention.into_iter().map(Into::into).collect();
+        Self {
+            format: FORMAT,
+            donna_version: old.donna_version,
+            exported_at: old.exported_at,
+            tasks: old.tasks,
+            docs: Vec::new(),
+            attention,
+        }
+    }
 }
 
 // Serde reads a missing `Option` as `None`. With `deserialize_with`, it is an error:
@@ -40,6 +75,21 @@ pub struct TaskRecord {
     pub created_at: Timestamp,
     #[serde(deserialize_with = "Option::deserialize")]
     pub done_at: Option<Timestamp>,
+    pub in_progress: bool,
+}
+
+/// A backup leaves out what identifies the files on this disk, because it means nothing on another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocRecord {
+    pub id: i64,
+    pub path: String,
+    pub title: String,
+    pub created_at: Timestamp,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub done_at: Option<Timestamp>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub gone_at: Option<Timestamp>,
     pub in_progress: bool,
 }
 
@@ -152,13 +202,10 @@ impl AttentionRecord {
 }
 
 impl Backup {
-    pub fn new(
-        exported_at: Timestamp,
-        tasks: Vec<TaskRecord>,
-        attention: Vec<AttentionRecord>,
-    ) -> Self {
+    pub fn new(exported_at: Timestamp, records: Records) -> Self {
         let donna_version = env!("CARGO_PKG_VERSION").into();
-        Self { format: FORMAT, donna_version, exported_at, tasks, attention }
+        let Records { tasks, docs, attention } = records;
+        Self { format: FORMAT, donna_version, exported_at, tasks, docs, attention }
     }
 
     /// Reads an export, and refuses one that is damaged or that this version can't read whole.
@@ -172,17 +219,16 @@ impl Backup {
         const DAMAGED: &str = "the export is damaged";
         let backup: Self = match header.format {
             1 => {
-                let old: Backup<AttentionRecordV1> = serde_json::from_str(text).context(DAMAGED)?;
-                let attention = old.attention.into_iter().map(Into::into).collect();
-                let mut backup = Self {
-                    format: FORMAT,
-                    donna_version: old.donna_version,
-                    exported_at: old.exported_at,
-                    tasks: old.tasks,
-                    attention,
-                };
+                let old: OldBackup<AttentionRecordV1> =
+                    serde_json::from_str(text).context(DAMAGED)?;
+                let mut backup = Self::from(old);
                 backup.put_in_order();
                 backup
+            }
+            2 => {
+                let old: OldBackup<AttentionRecord> =
+                    serde_json::from_str(text).context(DAMAGED)?;
+                old.into()
             }
             FORMAT => serde_json::from_str(text).context(DAMAGED)?,
             newer if newer > FORMAT => {
@@ -207,12 +253,15 @@ impl Backup {
 
     fn open_refs(&self) -> BTreeSet<ItemRef> {
         let open = self.tasks.iter().filter(|task| task.done_at.is_none());
-        open.map(|task| ItemRef::Task(task.id)).collect()
+        let docs = self.docs.iter().filter(|doc| doc.done_at.is_none());
+        open.map(|task| ItemRef::Task(task.id))
+            .chain(docs.map(|doc| ItemRef::Doc(doc.id)))
+            .collect()
     }
 
     /// Finds what the database would hide or accept in silence.
     fn check(&self) -> Result<()> {
-        let mut tasks = HashSet::new();
+        let mut items = HashSet::new();
         for task in &self.tasks {
             let item_ref = ItemRef::Task(task.id);
             if task.id <= 0 {
@@ -224,7 +273,25 @@ impl Backup {
             if task.link.as_ref().is_some_and(|l| l.is_empty() || l.contains(char::is_control)) {
                 bail!("the link of {item_ref} is not one line of text");
             }
-            if !tasks.insert(item_ref.to_string()) {
+            if !items.insert(item_ref.to_string()) {
+                bail!("{item_ref} is there twice");
+            }
+        }
+        for doc in &self.docs {
+            let item_ref = ItemRef::Doc(doc.id);
+            if doc.id <= 0 {
+                bail!("{item_ref} is not a valid doc number");
+            }
+            if !is_clean_line(&doc.title) {
+                bail!("the title of {item_ref} is not one line of text");
+            }
+            if !doc.path.starts_with('/') || doc.path.contains(char::is_control) {
+                bail!("the path of {item_ref} is not a full path");
+            }
+            if doc.gone_at.is_some() && doc.done_at.is_none() {
+                bail!("{item_ref} is open but has no files");
+            }
+            if !items.insert(item_ref.to_string()) {
                 bail!("{item_ref} is there twice");
             }
         }
@@ -234,27 +301,30 @@ impl Backup {
             if record.waiting_on.as_ref().is_some_and(|who| !is_clean_line(who)) {
                 bail!("what {item_ref} waits on is not one line of text");
             }
-            if !tasks.contains(&item_ref.to_string()) {
-                bail!("{item_ref} has an attention record but no task");
+            if !items.contains(&item_ref.to_string()) {
+                bail!("{item_ref} has an attention record but no item");
             }
             if !attention.insert(item_ref.to_string()) {
                 bail!("{item_ref} has two attention records");
             }
         }
-        // A task without a record would never be listed.
-        if let Some(item_ref) = tasks.difference(&attention).min() {
+        // An item without a record would never be listed.
+        if let Some(item_ref) = items.difference(&attention).min() {
             bail!("{item_ref} has no attention record");
         }
         let open = self.open_refs();
         let mut positions = HashSet::new();
         for AttentionRecord { item_ref, position, .. } in &self.attention {
             match position {
-                None if open.contains(item_ref) => bail!("{item_ref} has no position"),
+                // An open doc with no position is hidden, because its folder is not a source.
+                None if open.contains(item_ref) && matches!(item_ref, ItemRef::Task(_)) => {
+                    bail!("{item_ref} has no position")
+                }
                 Some(_) if !open.contains(item_ref) => {
                     bail!("{item_ref} is finished but has a position")
                 }
                 Some(position) if !positions.insert(position) => {
-                    bail!("{item_ref} has the same position as another task")
+                    bail!("{item_ref} has the same position as another item")
                 }
                 _ => {}
             }
@@ -273,7 +343,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn sample() -> Value {
-        serde_json::from_str(include_str!("../tests/data/export-v2.json")).unwrap()
+        serde_json::from_str(include_str!("../tests/data/export-v3.json")).unwrap()
     }
 
     /// The error after `change` damages a good export.
@@ -315,6 +385,18 @@ mod tests {
     }
 
     #[test]
+    fn format_2_has_no_docs() {
+        let text = include_str!("../tests/data/export-v2.json");
+        let backup = Backup::parse(text).unwrap();
+        assert_eq!((backup.format, backup.tasks.len(), backup.docs.len()), (FORMAT, 3, 0));
+        assert_eq!(backup.attention[0].position, Some(2));
+        let mut mixed = sample();
+        mixed["format"] = json!(2);
+        let error = format!("{:#}", Backup::parse(&mixed.to_string()).unwrap_err());
+        assert!(error.contains("unknown field `docs`"), "{error}");
+    }
+
+    #[test]
     fn refuses_a_file_that_is_not_whole() {
         let text = sample().to_string();
         for text in ["", "[]", &text[..text.len() - 1]] {
@@ -325,7 +407,7 @@ mod tests {
 
     #[test]
     fn refuses_missing_and_unknown_fields() {
-        for list in ["tasks", "attention"] {
+        for list in ["tasks", "docs", "attention"] {
             let fields: Vec<_> = sample()[list][0].as_object().unwrap().keys().cloned().collect();
             for field in fields {
                 let error = error(|v| remove(&mut v[list][0], &field));
@@ -351,6 +433,11 @@ mod tests {
             (error(|v| v["attention"][0]["position"] = json!(null)), "task:1 has no position"),
             (error(|v| v["attention"][1]["position"] = json!(3)), "task:2 is finished but"),
             (error(|v| v["attention"][0]["position"] = json!(1)), "same position as another"),
+            (error(|v| v["docs"][0]["id"] = json!(-1)), "doc:-1 is not a valid doc number"),
+            (error(|v| v["docs"][0]["title"] = json!("")), "the title of doc:1 "),
+            (error(|v| v["docs"][0]["path"] = json!("kite.md")), "the path of doc:1 "),
+            (error(|v| v["docs"][1]["done_at"] = json!(null)), "doc:2 is open but has no files"),
+            (error(|v| copy_first(v, "docs")), "doc:1 is there twice"),
             (error(|v| copy_first(v, "tasks")), "task:1 is there twice"),
             (error(|v| copy_first(v, "attention")), "task:1 has two attention records"),
             (error(|v| _ = v["tasks"].as_array_mut().unwrap().remove(0)), "task:1 has an att"),

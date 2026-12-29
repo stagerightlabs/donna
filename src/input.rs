@@ -34,7 +34,8 @@ fn read_line(line: &str) -> Option<ItemRef> {
     }
     // The period tells a row from a count, such as `2 done`.
     let number = line.split_whitespace().next()?.strip_suffix('.')?;
-    number.parse().ok().filter(|_| number.bytes().all(|b| b.is_ascii_digit()))
+    let is_row = number.starts_with("doc:") || number.bytes().all(|b| b.is_ascii_digit());
+    number.parse().ok().filter(|_| is_row)
 }
 
 #[cfg(test)]
@@ -50,6 +51,7 @@ mod tests {
         assert_eq!(ids("  8.  P1  home: Fix the dripping tap\n 12.  Buy milk\n"), ["8", "12"]);
         assert_eq!(ids("8\ntask:9\r\n  10  \n11."), ["8", "9", "10", "11"]);
         assert_eq!(ids("3\n1\ntask:3\n  1.  Again"), ["3", "1"]);
+        assert_eq!(ids("  doc:3.  P1  A plan\n      3.  Buy milk\ndoc:4"), ["doc:3", "3", "doc:4"]);
     }
 
     #[test]

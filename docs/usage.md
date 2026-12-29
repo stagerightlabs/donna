@@ -278,11 +278,19 @@ donna source list                  # the folders on the list
 donna source remove plans          # by its name, or its path
 ```
 
-The list starts empty. **Donna only keeps the list for now:** it does not read the plans yet.
+The list starts empty. Each plan in these folders becomes an item in your lists. Donna calls it a doc, with a number such as `doc:7`. **Donna only reads the files, and never changes them.**
+
+- **A plan is a markdown file with a status line,** which starts with `**Status**:` or `**Status:**`. Donna skips any other file, such as a note.
+- **A file directly in the folder is one doc.** A folder inside it is also one doc, with every plan in it. Hidden folders and symlinks are skipped.
+- **A doc starts in NEW,** and most commands work on it: `donna soon doc:7`, `donna edit doc:7 --due friday`, or `donna wait 3 doc:7`. Its title is the first heading, or the name of the folder when that holds several plans.
+- **You can rename or move a plan.** It keeps its number, deadline and place, and the links of your tasks follow it. Some disks don't save when a file was made. There, a renamed plan is a new doc.
+- **When the files are gone, the doc is done.** If you bring them back, it is open again. `donna done doc:7` finishes it and leaves the files alone.
+
+About the list itself:
 
 - A folder counts with everything inside it, so a folder inside another source is refused.
-- Removing a source changes only the list, never the files.
-- A folder that was moved or deleted stays on the list, marked `missing`.
+- Removing a source hides its docs. They come back, with their deadlines, when you add it again.
+- A folder that was moved or deleted stays on the list, marked `missing`. Donna warns you, and its docs stay as they were.
 
 You can also edit [`sources.toml`](data.md) by hand. Donna keeps your comments. Each path starts with `/` or `~/`:
 

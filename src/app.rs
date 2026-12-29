@@ -8,10 +8,12 @@ use serde::Serialize;
 use crate::backup::Backup;
 use crate::blockers::{Blockers, saved_ref};
 use crate::dates::When;
+use crate::docs;
 use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
 use crate::paths::{Paths, expand_home, from_home, real_path};
 use crate::plan::is_leftover;
 use crate::print::is_row_id;
+use crate::sources::Sources;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
 use crate::walk::needs_triage;
@@ -198,6 +200,19 @@ impl App {
         Ok(Self { store: Store::open(&paths.database)? })
     }
 
+    /// Looks for docs in the source folders. Returns the problems that did not stop it.
+    pub fn scan(&mut self, paths: &Paths) -> Result<Vec<String>> {
+        let sources = match Sources::open(&paths.sources) {
+            Ok(sources) => sources,
+            // The tasks still work, and the docs stay as they were.
+            Err(e) => return Ok(vec![format!("{e:#}, so the docs were not updated")]),
+        };
+        let roots = sources.folders().iter().map(|folder| folder.path.clone()).collect();
+        let scan = docs::scan(roots);
+        self.store.update_docs(&scan, to_second(&ZonedDateTime::now())?)?;
+        Ok(scan.warnings)
+    }
+
     /// Uses `act` on each item, and saves all of it or nothing. Returns the items as they are
     /// after the last one.
     pub fn each(
@@ -258,7 +273,7 @@ impl App {
             self.check_exists(project)?;
         }
         let now = ZonedDateTime::now();
-        let mut items = self.store.open_tasks()?;
+        let mut items = self.store.open_items()?;
         items.retain(|item| project.is_none() || item.attention.project.as_ref() == project);
         let blockers = self.store.blockers()?;
         let entries = items.into_iter().map(|item| Entry::new(item, &blockers, &now));
@@ -376,7 +391,7 @@ impl App {
         let first = days.map(|days| today.saturating_sub((days - 1).days()));
         let blockers = self.store.blockers()?;
         let mut history = History { entries: Vec::new(), older: 0, today };
-        for item in self.store.finished_tasks()? {
+        for item in self.store.finished_items()? {
             let Some(done_at) = item.done_at else { continue };
             if project.is_some() && item.attention.project.as_ref() != project {
                 continue;
@@ -419,7 +434,7 @@ impl App {
     }
 
     pub fn show(&self, item_ref: &ItemRef) -> Result<Entry> {
-        let item = self.store.task(item_ref)?.with_context(|| missing(item_ref))?;
+        let item = self.store.item(item_ref)?.with_context(|| missing(item_ref))?;
         Ok(Entry::new(item, &self.store.blockers()?, &ZonedDateTime::now()))
     }
 
@@ -435,6 +450,9 @@ impl App {
     /// it does not touch the item: a stale one stays stale, and a snooze that is over stays in TODAY.
     pub fn set(&mut self, item_ref: &ItemRef, changes: Changes) -> Result<Entry> {
         let Changes { due, filing, title, link } = changes;
+        if matches!(item_ref, ItemRef::Doc(_)) && (title.is_some() || link.is_some()) {
+            bail!("the title and link of {item_ref} come from its file. Edit or move the file.");
+        }
         let title = title.map(|title| stored_title(&title)).transpose()?;
         let link = match link {
             Some(Link::To(link)) => Some(Some(stored_link(&link)?)),
@@ -513,7 +531,8 @@ impl App {
         })
     }
 
-    /// Waits on a person or event, or on a task: `3`, `task:3`, or the row ID it links to.
+    /// Waits on a person or event, or on an item: `3`, `task:3`, `doc:3`, or the row ID that a
+    /// task links to.
     /// Keeps a snooze, which then says when to follow up.
     pub fn wait(&mut self, item_ref: &ItemRef, who: &str) -> Result<Entry> {
         let who = one_line(who);
@@ -599,7 +618,7 @@ impl App {
         edit: impl FnOnce(&mut Item, &ZonedDateTime) -> Result<()>,
     ) -> Result<Entry> {
         let now = ZonedDateTime::now();
-        let item = self.store.update_task(item_ref, |item| {
+        let item = self.store.update_item(item_ref, |item| {
             if item.done_at.is_some() {
                 bail!(already_done(item_ref));
             }
@@ -613,7 +632,7 @@ impl App {
     pub fn done(&mut self, item_refs: &[ItemRef]) -> Result<Finished> {
         Store::batch(self, |app| {
             let before = app.released()?;
-            let items = app.outcomes(item_refs, Store::finish_task)?;
+            let items = app.outcomes(item_refs, Store::finish_item)?;
             Ok(Finished { items, released: app.released_since(&before)? })
         })
     }
@@ -623,7 +642,7 @@ impl App {
     pub fn reopen(&mut self, item_refs: &[ItemRef]) -> Result<Reopened> {
         Store::batch(self, |app| {
             let before = app.released()?;
-            let items = app.outcomes(item_refs, Store::reopen_task)?;
+            let items = app.outcomes(item_refs, Store::reopen_item)?;
             let after = app.released()?;
             let held = before
                 .iter()
@@ -655,11 +674,16 @@ impl App {
             let (before, old) = (app.released()?, app.store.blockers()?);
             let mut items = Vec::new();
             for item_ref in item_refs {
+                if matches!(item_ref, ItemRef::Doc(_)) {
+                    bail!(
+                        "{item_ref} is a file, so delete can't remove it. If it is finished: donna done {item_ref}"
+                    );
+                }
                 items.push(Entry { verdict: None, ..app.show(item_ref)? });
                 app.store.delete_task(item_ref)?;
             }
             let new = app.store.blockers()?;
-            let warnings = app.store.open_tasks()?.into_iter().filter_map(|item| {
+            let warnings = app.store.open_items()?.into_iter().filter_map(|item| {
                 let warning = new.warning(&item).filter(|_| old.warning(&item).is_none())?;
                 Some(format!("{}: {warning}", item.item_ref))
             });
@@ -683,10 +707,9 @@ impl App {
         Ok(entries)
     }
 
-    /// Everything in the database, finished tasks too.
+    /// Every task and doc in the database, the finished ones too.
     pub fn export(&self) -> Result<Backup> {
-        let (tasks, attention) = self.store.export()?;
-        Ok(Backup::new(to_second(&ZonedDateTime::now())?, tasks, attention))
+        Ok(Backup::new(to_second(&ZonedDateTime::now())?, self.store.export()?))
     }
 
     /// Restores an export into an empty database, and returns the number of tasks.
@@ -725,7 +748,10 @@ pub(crate) fn already_done(item_ref: &ItemRef) -> String {
 }
 
 fn missing(item_ref: &ItemRef) -> String {
-    format!("{item_ref} does not exist")
+    match item_ref {
+        ItemRef::Task(_) => format!("{item_ref} does not exist"),
+        ItemRef::Doc(_) => format!("{item_ref} does not exist, or its folder is not a source now"),
+    }
 }
 
 /// Whether an item has every word, which must be in lowercase. Part of a word is enough.

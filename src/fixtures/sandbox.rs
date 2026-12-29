@@ -9,6 +9,7 @@ use jiff::ZonedDateTime;
 use super::{first, tasks};
 use crate::item::ItemRef;
 use crate::paths::Paths;
+use crate::sources::Sources;
 use crate::store::Store;
 
 /// The file that marks a folder as a sandbox, which is safe to overwrite.
@@ -41,6 +42,8 @@ pub fn write(dir: &Path, seed: u64, count: usize, now: &ZonedDateTime) -> Result
     let plan = dir.join("kite.md");
     fs::write(&plan, PLAN)?;
 
+    write_plans(&dir.join("plans"), &paths)?;
+
     let items = tasks(seed, count, now);
     let mut store = Store::open(&paths.database)?;
     for item in &items {
@@ -49,15 +52,15 @@ pub fn write(dir: &Path, seed: u64, count: usize, now: &ZonedDateTime) -> Result
             ItemRef::Task(1) => plan.to_str(),
             ItemRef::Task(3) => Some("DEMO-12"),
             ItemRef::Task(8) => Some("https://example.test/taps/how-to-fix-a-dripping-tap"),
-            ItemRef::Task(_) => None,
+            _ => None,
         };
         let added = store.add_task(&item.title, link, item.created_at, &item.attention)?;
-        store.update_task(&added.item_ref, |saved| {
+        store.update_item(&added.item_ref, |saved| {
             saved.progress = item.progress;
             Ok(())
         })?;
         if let Some(done_at) = item.done_at {
-            store.finish_task(&added.item_ref, done_at)?;
+            store.finish_item(&added.item_ref, done_at)?;
         }
     }
     let first = first(now);
@@ -68,6 +71,42 @@ pub fn write(dir: &Path, seed: u64, count: usize, now: &ZonedDateTime) -> Result
         Ok(order)
     })?;
     Ok(items.len())
+}
+
+/// A plan file for each way that Donna can find one, and two files that are no plans.
+const PLANS: [(&str, &str); 8] = [
+    (
+        "demo-12-shed/demo-12-pr1.md",
+        "# Clear the shed\n\n### Step 1: Empty it\n\n**Status**: Done.\n",
+    ),
+    (
+        "demo-12-shed/demo-12-pr2.md",
+        "# Paint the shed\n\n### Step 1: Buy paint\n\n**Status**: In progress, one tin left.\n\n\
+         ### Step 2: Paint\n\n**Status**: Not started. Blocked by Step 1.\n",
+    ),
+    ("demo-12-shed/colors.md", "# Colors\n\nBlue or green. This is a note, not a plan.\n"),
+    ("picnic/picnic.md", "# Hold a picnic\n\n**Status:** Waiting for the sun.\n"),
+    ("garden-2-hedge.md", "# Plant a hedge\n\n**Status**: Not started.\n"),
+    ("garden-10-pond.md", "# Dig a pond\n\n**Status**: Blocked by the hedge.\n"),
+    ("no-heading.md", "**Status**: Not started.\n"),
+    ("reading-list.md", "# Reading list\n\nA note with no status.\n"),
+];
+
+/// Replaces the plans, and makes their folder the only source.
+fn write_plans(folder: &Path, paths: &Paths) -> Result<()> {
+    if folder.exists() {
+        fs::remove_dir_all(folder)?;
+    }
+    for (name, text) in PLANS {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().context("a plan is in a folder")?)?;
+        fs::write(file, text)?;
+    }
+    if paths.sources.exists() {
+        fs::remove_file(&paths.sources)?;
+    }
+    Sources::open(&paths.sources)?.add_folder(folder.to_str().context("not valid UTF-8")?)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -83,12 +122,12 @@ mod tests {
             assert_eq!(write(&home, seed, count, &now).unwrap(), count);
             let store = Store::open(&home.join("donna.db")).unwrap();
             for mut item in tasks(seed, count, &now) {
-                let saved = store.task(&item.item_ref).unwrap().unwrap();
+                let saved = store.item(&item.item_ref).unwrap().unwrap();
                 item.link = saved.link.clone();
                 item.attention.position = saved.attention.position;
                 assert_eq!(saved, item);
             }
-            assert_eq!(store.task(&ItemRef::Task(count as i64 + 1)).unwrap(), None);
+            assert_eq!(store.item(&ItemRef::Task(count as i64 + 1)).unwrap(), None);
         }
     }
 
@@ -97,7 +136,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let now = ZonedDateTime::now();
         write(dir.path(), 1, 0, &now).unwrap();
-        let open = Store::open(&dir.path().join("donna.db")).unwrap().open_tasks().unwrap();
+        let open = Store::open(&dir.path().join("donna.db")).unwrap().open_items().unwrap();
         let order: Vec<_> = open.into_iter().map(|item| item.item_ref).collect();
         let first = first(&now);
         assert!(!first.is_sorted());

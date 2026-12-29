@@ -12,6 +12,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ItemRef {
     Task(i64),
+    /// A markdown plan. The number belongs to the item, so it survives a rename of the file.
+    Doc(i64),
 }
 
 impl ItemRef {
@@ -19,6 +21,7 @@ impl ItemRef {
     pub fn short(&self) -> String {
         match self {
             Self::Task(id) => id.to_string(),
+            Self::Doc(_) => self.to_string(),
         }
     }
 }
@@ -27,6 +30,7 @@ impl fmt::Display for ItemRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Task(id) => write!(f, "task:{id}"),
+            Self::Doc(id) => write!(f, "doc:{id}"),
         }
     }
 }
@@ -34,7 +38,7 @@ impl fmt::Display for ItemRef {
 impl FromStr for ItemRef {
     type Err = String;
 
-    /// Accepts `task:12`, or `12` as a short form.
+    /// Accepts `task:12`, or `12` as a short form, and `doc:12`.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if text.parse::<Place>().is_ok() {
             return Err(format!(
@@ -42,10 +46,13 @@ impl FromStr for ItemRef {
                  Use the number at the start of the row."
             ));
         }
-        let digits = text.strip_prefix("task:").unwrap_or(text);
+        let (kind, digits): (fn(i64) -> Self, _) = match text.strip_prefix("doc:") {
+            Some(digits) => (Self::Doc, digits),
+            None => (Self::Task, text.strip_prefix("task:").unwrap_or(text)),
+        };
         match digits.parse::<i64>() {
-            Ok(id) if id > 0 && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(Self::Task(id)),
-            _ => Err("expected a task number, such as 12".into()),
+            Ok(id) if id > 0 && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(kind(id)),
+            _ => Err("expected a task number, such as 12, or a doc, such as doc:12".into()),
         }
     }
 }
@@ -235,7 +242,14 @@ mod tests {
         }
         assert_eq!(ItemRef::Task(12).short().parse(), Ok(ItemRef::Task(12)));
         assert_eq!(ItemRef::Task(12).to_string(), "task:12");
-        for text in ["", "task:", "0", "-1", "+1", "ENG-245", "task:1x"] {
+        assert_eq!("doc:12".parse(), Ok(ItemRef::Doc(12)));
+        assert_eq!(
+            (ItemRef::Doc(12).short(), ItemRef::Doc(12).to_string()),
+            ("doc:12".into(), "doc:12".into())
+        );
+        for text in
+            ["", "task:", "0", "-1", "+1", "ENG-245", "task:1x", "doc:", "doc:0", "doc:task:1"]
+        {
             assert!(text.parse::<ItemRef>().is_err(), "{text:?}");
         }
     }

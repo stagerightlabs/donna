@@ -1,0 +1,534 @@
+//! Finds markdown plans in the source folders, and works out which known doc each one is.
+//! Donna calls a plan a doc, because `donna plan` plans the day. It never changes the files.
+
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+
+use crate::app::one_line;
+use crate::paths::from_home;
+
+/// One file of a doc that is a plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocFile {
+    pub path: String,
+    pub identity: Option<String>,
+}
+
+/// What a scan finds in one place: a loose file, or a folder with every plan inside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub path: String,
+    pub title: String,
+    /// The identity of the folder. A loose file has its own in `files`.
+    pub folder: Option<String>,
+    pub files: Vec<DocFile>,
+}
+
+/// A doc as the database has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Doc {
+    /// `None` until it is saved.
+    pub id: Option<i64>,
+    pub place: Place,
+    pub done_at: Option<Timestamp>,
+    /// When its files went away. The same time as `done_at` means that this is what finished it.
+    pub gone_at: Option<Timestamp>,
+    /// Whether it is open, and in a folder that is still a source. Only then it has a position.
+    pub is_listed: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub roots: Vec<PathBuf>,
+    pub places: Vec<Place>,
+    /// What could not be read. A doc there may still exist, so it must not close.
+    unreadable: Vec<PathBuf>,
+    pub warnings: Vec<String>,
+}
+
+/// Reads every folder in `roots`. A problem becomes a warning, and the rest is still read.
+pub fn scan(roots: Vec<PathBuf>) -> Scan {
+    let mut scan = Scan { roots, ..Scan::default() };
+    for root in scan.roots.clone() {
+        for path in scan.read_folder(&root, true) {
+            let mut files = Vec::new();
+            let is_folder = path.is_dir();
+            scan.read_plans(&path, is_folder, &mut files);
+            let Some((first, title)) = files.first() else { continue };
+            let title = match title {
+                // With several plans, the name of the folder says more than one heading.
+                Some(title) if !is_folder || files.len() == 1 => title.clone(),
+                _ => name(if is_folder { &path } else { Path::new(&first.path) }),
+            };
+            let Some(text) = scan.text(&path) else { continue };
+            scan.places.push(Place {
+                path: text,
+                title,
+                folder: fs::metadata(&path).ok().filter(|_| is_folder).and_then(|m| identity(&m)),
+                files: files.into_iter().map(|(file, _)| file).collect(),
+            });
+        }
+    }
+    scan
+}
+
+impl Scan {
+    fn fail(&mut self, path: &Path, problem: &str) {
+        self.unreadable.push(path.into());
+        let path = one_line(&from_home(path.to_string_lossy().into_owned()));
+        self.warnings.push(format!("{path} {problem}"));
+    }
+
+    /// The folders and markdown files in a folder, in order of name. Leaves out hidden ones, and
+    /// symlinks, which could make a loop or list one file twice.
+    fn read_folder(&mut self, folder: &Path, is_root: bool) -> Vec<PathBuf> {
+        let entries =
+            fs::read_dir(folder).and_then(|entries| entries.collect::<Result<Vec<_>, _>>());
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound && is_root => {
+                self.fail(folder, "is missing, so its docs stay as they were");
+                return Vec::new();
+            }
+            // It went away during the scan.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Vec::new(),
+            Err(e) => {
+                self.fail(folder, &format!("can't be read: {e}"));
+                return Vec::new();
+            }
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            let path = entry.path();
+            let is_markdown = path.extension().is_some_and(|end| end.eq_ignore_ascii_case("md"));
+            let is_hidden = entry.file_name().as_encoded_bytes().starts_with(b".");
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() || (kind.is_file() && is_markdown) => {
+                    paths.extend((!is_hidden).then_some(path));
+                }
+                Ok(_) => {}
+                Err(e) => self.fail(&path, &format!("can't be read: {e}")),
+            }
+        }
+        paths.sort();
+        paths
+    }
+
+    /// Collects the plans at `path` or inside it, each with its heading.
+    fn read_plans(
+        &mut self,
+        path: &Path,
+        is_folder: bool,
+        plans: &mut Vec<(DocFile, Option<String>)>,
+    ) {
+        if is_folder {
+            for path in self.read_folder(path, false) {
+                self.read_plans(&path, path.is_dir(), plans);
+            }
+            return;
+        }
+        let read = fs::read(path).and_then(|text| Ok((text, fs::metadata(path)?)));
+        let (text, metadata) = match read {
+            Ok(read) => read,
+            Err(e) if e.kind() == ErrorKind::NotFound => return,
+            Err(e) => return self.fail(path, &format!("can't be read: {e}")),
+        };
+        let (is_plan, title) = read_plan(&String::from_utf8_lossy(&text));
+        if is_plan && let Some(text) = self.text(path) {
+            plans.push((DocFile { path: text, identity: identity(&metadata) }, title));
+        }
+    }
+
+    /// A path as text, which must be safe to print in a list.
+    fn text(&mut self, path: &Path) -> Option<String> {
+        let text = path.to_str().filter(|text| !text.contains(char::is_control));
+        if text.is_none() {
+            self.fail(path, "has a name that Donna can't use");
+        }
+        text.map(ToOwned::to_owned)
+    }
+
+    fn may_exist(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        self.unreadable.iter().any(|bad| path.starts_with(bad) || bad.starts_with(path))
+    }
+}
+
+/// Whether a file is a plan, which is when it has a line that starts with `**Status**:`, and its
+/// first heading. Example code does not count.
+fn read_plan(text: &str) -> (bool, Option<String>) {
+    let (mut is_plan, mut title, mut fence) = (false, None, None);
+    for line in text.lines().map(str::trim) {
+        let mark = ["```", "~~~"].into_iter().find(|mark| line.starts_with(mark));
+        match (fence, mark) {
+            (None, Some(_)) => fence = mark,
+            (Some(open), Some(_)) if mark == Some(open) => fence = None,
+            (None, None) => {
+                let item = line.strip_prefix("- ").unwrap_or(line);
+                is_plan |= item.starts_with("**Status**:") || item.starts_with("**Status:**");
+                if title.is_none() {
+                    let heading = line.strip_prefix("# ").map(one_line);
+                    title = heading.filter(|heading| !heading.is_empty());
+                }
+            }
+            _ => {}
+        }
+    }
+    (is_plan, title)
+}
+
+fn name(path: &Path) -> String {
+    let name = if path.is_dir() { path.file_name() } else { path.file_stem() };
+    one_line(&name.unwrap_or(path.as_os_str()).to_string_lossy())
+}
+
+/// What stays the same when a file is renamed or moved: its inode, and the moment it was made.
+/// An inode alone is not enough, because a new file can get the one of a deleted file.
+#[cfg(unix)]
+fn identity(metadata: &Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let made = metadata.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    // A disk that does not save the moment can report zero.
+    (!made.is_zero()).then(|| format!("{}:{}", metadata.ino(), made.as_nanos()))
+}
+
+#[cfg(not(unix))]
+fn identity(_: &Metadata) -> Option<String> {
+    None
+}
+
+/// The docs after a scan, the new ones at the end. Also returns each path that changed, as the
+/// old one and the new one.
+pub fn update(known: &[Doc], scan: &Scan, now: Timestamp) -> (Vec<Doc>, Vec<(String, String)>) {
+    let matches = find_matches(known, &scan.places);
+    let mut moves = Vec::new();
+    let mut docs = known.to_vec();
+    for (i, doc) in docs.iter_mut().enumerate() {
+        let is_in_source =
+            |path: &str| scan.roots.iter().any(|root| Path::new(path).starts_with(root));
+        if let Some(place) = matches.iter().position(|m| *m == Some(i)) {
+            let place = &scan.places[place];
+            add_moves(&mut moves, &doc.place, place);
+            doc.place = place.clone();
+            if doc.gone_at.is_some() && doc.done_at == doc.gone_at {
+                doc.done_at = None;
+            }
+            doc.gone_at = None;
+        } else if is_in_source(&doc.place.path)
+            && doc.gone_at.is_none()
+            && !scan.may_exist(&doc.place.path)
+        {
+            doc.gone_at = Some(now);
+            doc.done_at = doc.done_at.or(Some(now));
+        }
+        doc.is_listed = doc.done_at.is_none() && is_in_source(&doc.place.path);
+    }
+    let new = scan.places.iter().zip(&matches).filter(|(_, found)| found.is_none());
+    docs.extend(new.map(|(place, _)| Doc {
+        id: None,
+        place: place.clone(),
+        done_at: None,
+        gone_at: None,
+        is_listed: true,
+    }));
+    (docs, moves)
+}
+
+type Rule<'a> = dyn Fn(&Doc, &Place) -> bool + 'a;
+
+/// The index of the known doc that each place is. The identity comes before the path, or two
+/// plans that swap names would also swap their deadlines. An editor can replace a file when it
+/// saves, and then only the path is left. Nothing is guessed from a title.
+fn find_matches(known: &[Doc], places: &[Place]) -> Vec<Option<usize>> {
+    let same_folder =
+        |doc: &Doc, place: &Place| place.folder.is_some() && doc.place.folder == place.folder;
+    let same_file = |doc: &Doc, place: &Place| {
+        place
+            .files
+            .iter()
+            .filter(|file| file.identity.is_some())
+            .any(|file| doc.place.files.iter().any(|known| known.identity == file.identity))
+    };
+    let same_path = |doc: &Doc, place: &Place| {
+        // When finished work is gone, a new file with its name is new work.
+        let is_over = doc.gone_at.is_some() && doc.done_at != doc.gone_at;
+        doc.place.path == place.path && !is_over
+    };
+    let rules: [&Rule; 3] = [&same_folder, &same_file, &same_path];
+    let mut matches = vec![None; places.len()];
+    for rule in rules {
+        let mut pairs = Vec::new();
+        for (p, place) in places.iter().enumerate().filter(|(p, _)| matches[*p].is_none()) {
+            for (d, doc) in known.iter().enumerate() {
+                if !matches.contains(&Some(d)) && rule(doc, place) {
+                    pairs.push((p, d));
+                }
+            }
+        }
+        for &(p, d) in &pairs {
+            // One doc that was split, or several that were merged, is not clear enough.
+            if pairs.iter().filter(|(other_p, other_d)| *other_p == p || *other_d == d).count() == 1
+            {
+                matches[p] = Some(d);
+            }
+        }
+    }
+    matches
+}
+
+fn add_moves(moves: &mut Vec<(String, String)>, old: &Place, new: &Place) {
+    for file in new.files.iter().filter(|file| file.identity.is_some()) {
+        let before = old.files.iter().find(|before| before.identity == file.identity);
+        if let Some(before) = before.filter(|before| before.path != file.path) {
+            moves.push((before.path.clone(), file.path.clone()));
+        }
+    }
+    if old.path != new.path && old.folder.is_some() && new.folder.is_some() {
+        moves.push((old.path.clone(), new.path.clone()));
+    }
+}
+
+/// Where a link leads after `moves`, or `None` when it stays the same. A link can also name
+/// another file in a folder that moved, such as a note.
+pub fn moved_link(link: &str, moves: &[(String, String)]) -> Option<String> {
+    if let Some((_, new)) = moves.iter().find(|(old, _)| old == link) {
+        return Some(new.clone());
+    }
+    moves.iter().find_map(|(old, new)| {
+        let rest = Path::new(link).strip_prefix(old).ok()?;
+        Path::new(new).join(rest).to_str().map(ToOwned::to_owned)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAN: &str = "# Build a kite\n\n**Status**: Not started.\n";
+
+    struct Home {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        docs: Vec<Doc>,
+        now: i64,
+    }
+
+    impl Home {
+        fn new(files: &[&str]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap().join("plans");
+            fs::create_dir(&root).unwrap();
+            let mut home = Self { _dir: dir, root, docs: Vec::new(), now: 0 };
+            files.iter().for_each(|file| home.write(file));
+            home.scan();
+            home
+        }
+
+        fn write(&self, file: &str) {
+            let path = self.root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, PLAN).unwrap();
+        }
+
+        fn rename(&self, from: &str, to: &str) {
+            let to = self.root.join(to);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::rename(self.root.join(from), to).unwrap();
+        }
+
+        /// Scans, and returns the moved paths and the warnings.
+        fn scan(&mut self) -> (Vec<(String, String)>, Vec<String>) {
+            self.scan_in(vec![self.root.clone()])
+        }
+
+        fn scan_in(&mut self, roots: Vec<PathBuf>) -> (Vec<(String, String)>, Vec<String>) {
+            self.now += 1;
+            let scan = scan(roots);
+            let now = Timestamp::from_second(self.now).unwrap();
+            let (docs, moves) = update(&self.docs, &scan, now);
+            self.docs = docs;
+            for (doc, id) in self.docs.iter_mut().zip(1..) {
+                doc.id = Some(id);
+            }
+            let short = |path: String| path.replace(&format!("{}/", self.root.display()), "");
+            let moves = moves.into_iter().map(|(old, new)| (short(old), short(new)));
+            (moves.collect(), scan.warnings)
+        }
+
+        /// The number and path of each listed doc.
+        fn listed(&self) -> Vec<(i64, String)> {
+            let root = format!("{}/", self.root.display());
+            let listed = self.docs.iter().filter(|doc| doc.is_listed);
+            listed.map(|doc| (doc.id.unwrap(), doc.place.path.replace(&root, ""))).collect()
+        }
+
+        fn is_listed(&self, expected: &[(i64, &str)]) {
+            let expected: Vec<_> =
+                expected.iter().map(|(id, path)| (*id, (*path).into())).collect();
+            assert_eq!(self.listed(), expected);
+        }
+    }
+
+    fn pair(old: &str, new: &str) -> (String, String) {
+        (old.into(), new.into())
+    }
+
+    #[test]
+    fn a_plan_has_a_status_line_and_a_heading() {
+        let title = Some("Kite".to_owned());
+        for text in [
+            "# Kite\n## Step 1\n**Status**: Done.",
+            "intro\n#  Kite \n# Other\n- **Status:** waiting for wind",
+            "```\n# Code\n```\n# Kite\n  **Status**: x",
+        ] {
+            assert_eq!(read_plan(text), (true, title.clone()), "{text}");
+        }
+        assert_eq!(read_plan("**Status**: x"), (true, None));
+        for text in [
+            "# Kite\nStatus: done",
+            "# Kite\nAdd a `**Status**:` line.",
+            "# Kite\n~~~\n```\n**Status**: x\n~~~",
+        ] {
+            assert_eq!(read_plan(text), (false, title.clone()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_subfolder_is_one_doc_and_a_loose_file_is_its_own() {
+        let home = Home::new(&["b.md", "a/one.md", "a/deep/two.md", "c/only.MD", ".git/x.md"]);
+        fs::write(home.root.join("notes.md"), "# Notes\n").unwrap();
+        fs::write(home.root.join("c/notes.md"), "# Notes\n").unwrap();
+        fs::write(home.root.join("d.txt"), PLAN).unwrap();
+        let mut home = home;
+        home.scan();
+        home.is_listed(&[(1, "a"), (2, "b.md"), (3, "c")]);
+        let titles: Vec<_> = home.docs.iter().map(|doc| doc.place.title.as_str()).collect();
+        assert_eq!(titles, ["a", "Build a kite", "Build a kite"]);
+        assert_eq!(home.docs[0].place.files.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_renamed_or_moved_plan_is_the_same_doc() {
+        let mut home = Home::new(&["a/one.md", "b.md", "c.md"]);
+        home.rename("a", "z");
+        home.rename("b.md", "new/b.md");
+        let (mut moves, _) = home.scan();
+        moves.sort();
+        assert_eq!(moves, [pair("a", "z"), pair("a/one.md", "z/one.md"), pair("b.md", "new/b.md")]);
+        home.is_listed(&[(1, "z"), (2, "new"), (3, "c.md")]);
+
+        // A new order of the plans is a swap of names.
+        home.rename("c.md", "tmp");
+        home.rename("new/b.md", "c.md");
+        home.rename("tmp", "b.md");
+        home.scan();
+        home.is_listed(&[(1, "z"), (2, "c.md"), (3, "b.md")]);
+    }
+
+    #[test]
+    fn a_file_that_an_editor_replaced_is_the_same_doc() {
+        let mut home = Home::new(&["a.md"]);
+        let before = home.docs[0].place.files[0].identity.clone();
+        home.write("a.tmp");
+        home.rename("a.tmp", "a.md");
+        home.scan();
+        home.is_listed(&[(1, "a.md")]);
+        assert!(before.is_none() || home.docs[0].place.files[0].identity != before);
+        // The new identity is saved, so a rename is still followed.
+        if before.is_some() {
+            home.rename("a.md", "b.md");
+            home.scan();
+            home.is_listed(&[(1, "b.md")]);
+        }
+    }
+
+    #[test]
+    fn an_unclear_change_is_not_guessed() {
+        let mut home = Home::new(&["a.md", "b.md", "c/one.md", "c/two.md"]);
+        home.rename("a.md", "both/a.md");
+        home.rename("b.md", "both/b.md");
+        home.rename("c/one.md", "one.md");
+        home.rename("c/two.md", "two.md");
+        home.scan();
+        home.is_listed(&[(4, "both"), (5, "one.md"), (6, "two.md")]);
+        // A new folder at once after a deleted one is new work.
+        fs::remove_dir_all(home.root.join("both")).unwrap();
+        home.write("other/a.md");
+        home.scan();
+        home.is_listed(&[(5, "one.md"), (6, "two.md"), (7, "other")]);
+    }
+
+    #[test]
+    fn a_doc_closes_with_its_files_and_comes_back_with_them() {
+        let mut home = Home::new(&["a.md", "b.md"]);
+        let trash = home.root.parent().unwrap().join("trash.md");
+        fs::rename(home.root.join("a.md"), &trash).unwrap();
+        home.scan();
+        home.is_listed(&[(2, "b.md")]);
+        let closed = home.docs[0].clone();
+        assert!(closed.done_at.is_some() && closed.done_at == closed.gone_at);
+        home.scan();
+        assert_eq!(home.docs[0], closed);
+        fs::rename(&trash, home.root.join("a.md")).unwrap();
+        home.scan();
+        home.is_listed(&[(1, "a.md"), (2, "b.md")]);
+
+        // When `done` finished it, it stays done, and a new file with its name is new.
+        home.docs[0].done_at = Timestamp::from_second(1000).ok();
+        home.scan();
+        home.is_listed(&[(2, "b.md")]);
+        fs::remove_file(home.root.join("a.md")).unwrap();
+        home.scan();
+        home.write("a.md");
+        home.scan();
+        home.is_listed(&[(2, "b.md"), (3, "a.md")]);
+    }
+
+    #[test]
+    fn nothing_closes_when_a_folder_is_missing_or_is_no_source() {
+        let mut home = Home::new(&["a.md", "b/one.md"]);
+        let before = home.docs.clone();
+        let away = home.root.with_extension("away");
+        fs::rename(&home.root, &away).unwrap();
+        let (_, warnings) = home.scan();
+        assert!(warnings.len() == 1 && warnings[0].contains("is missing"), "{warnings:?}");
+        assert_eq!(home.docs, before);
+        fs::rename(&away, &home.root).unwrap();
+
+        home.scan_in(Vec::new());
+        assert!(home.listed().is_empty() && home.docs.iter().all(|doc| doc.done_at.is_none()));
+        home.scan();
+        assert_eq!(home.docs, before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_not_followed() {
+        let mut home = Home::new(&["a/one.md"]);
+        for (target, link) in [("a", "b"), ("a/one.md", "c.md"), ("", "a/loop")] {
+            std::os::unix::fs::symlink(home.root.join(target), home.root.join(link)).unwrap();
+        }
+        home.scan();
+        home.is_listed(&[(1, "a")]);
+        assert_eq!(home.docs[0].place.files.len(), 1);
+    }
+
+    #[test]
+    fn links_follow_a_move() {
+        let moves = [pair("/p/a.md", "/p/b.md"), pair("/p/b.md", "/p/a.md"), pair("/p/x", "/p/y")];
+        for (link, expected) in [
+            ("/p/a.md", Some("/p/b.md")),
+            ("/p/b.md", Some("/p/a.md")),
+            ("/p/x", Some("/p/y")),
+            ("/p/x/notes/n.txt", Some("/p/y/notes/n.txt")),
+            ("/p/xy", None),
+            ("ENG-1", None),
+        ] {
+            assert_eq!(moved_link(link, &moves).as_deref(), expected, "{link}");
+        }
+    }
+}

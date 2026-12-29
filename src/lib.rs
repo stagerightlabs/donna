@@ -5,6 +5,7 @@ pub mod backup;
 pub mod blockers;
 pub mod clipboard;
 pub mod dates;
+pub mod docs;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 pub mod input;

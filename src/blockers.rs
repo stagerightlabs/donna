@@ -1,13 +1,14 @@
-//! Finds the task that another task waits on, and whether it is done. The wait itself is plain
+//! Finds the task or doc that an item waits on, and whether it is done. The wait itself is plain
 //! text, so this is worked out each time, and nothing is saved when a task is finished.
 
 use crate::item::{Item, ItemRef};
 use crate::print::is_row_id;
 
-/// What a wait needs to know about a task.
+/// What a wait needs to know about a task or a doc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskState {
     pub item_ref: ItemRef,
+    /// Always `None` for a doc.
     pub link: Option<String>,
     pub waiting_on: Option<String>,
     pub is_done: bool,
@@ -20,7 +21,7 @@ pub enum Release {
     Deleted,
 }
 
-/// Every task, the finished ones too.
+/// Every task and doc, the finished ones too.
 pub struct Blockers(Vec<TaskState>);
 
 impl Blockers {
@@ -109,7 +110,7 @@ impl Blockers {
 /// The task that a saved wait names by its ref. A bare number is a note, because `wait` saves
 /// a ref in full.
 pub fn saved_ref(text: &str) -> Option<ItemRef> {
-    text.starts_with("task:").then(|| text.parse().ok()).flatten()
+    ["task:", "doc:"].iter().any(|kind| text.starts_with(kind)).then(|| text.parse().ok()).flatten()
 }
 
 #[cfg(test)]
