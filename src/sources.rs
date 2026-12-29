@@ -12,6 +12,9 @@ use crate::paths::{expand_home, from_home, real_path};
 
 const FOLDER: &str = "folder";
 const PATH: &str = "path";
+const PLAN_MARKERS: &str = "plan_markers";
+
+const DEFAULT_MARKERS: [&str; 2] = ["**Status**:", "**Status:**"];
 
 /// A folder that holds markdown plans.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -22,12 +25,33 @@ pub struct Folder {
     pub path: PathBuf,
     /// False when it was moved or deleted, or its drive is not connected.
     pub exists: bool,
+    /// What a line of a plan starts with, when the file says so. With an empty list, every
+    /// markdown file is a plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_markers: Option<Vec<String>>,
 }
 
 impl Folder {
-    fn new(path: PathBuf) -> Self {
+    pub fn new(path: PathBuf, plan_markers: Option<Vec<String>>) -> Self {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-        Self { name, exists: path.is_dir(), path }
+        Self { name, exists: path.is_dir(), path, plan_markers }
+    }
+
+    pub fn needs_marker(&self) -> bool {
+        self.plan_markers.as_ref().is_none_or(|markers| !markers.is_empty())
+    }
+
+    /// Whether a line, with no spaces around it, makes its file a plan.
+    pub fn is_marker(&self, line: &str) -> bool {
+        // The line can be in a list, and so can the marker.
+        let starts = |marker: &str| {
+            line.starts_with(marker)
+                || line.strip_prefix("- ").is_some_and(|line| line.trim_start().starts_with(marker))
+        };
+        match &self.plan_markers {
+            Some(markers) => markers.iter().any(|marker| starts(marker)),
+            None => DEFAULT_MARKERS.into_iter().any(starts),
+        }
     }
 }
 
@@ -57,10 +81,10 @@ impl Sources {
         let mut sources = Self { file: file.into(), document, folders: Vec::new() };
         let Some(item) = sources.document.get(FOLDER) else { return Ok(sources) };
         let tables = item.as_array_of_tables().context("write a folder as [[folder]]")?;
-        let paths = tables.iter().map(read_path).collect::<Result<Vec<_>>>()?;
-        for path in paths {
-            sources.check_overlap(&path)?;
-            sources.folders.push(Folder::new(path));
+        let folders = tables.iter().map(read_folder).collect::<Result<Vec<_>>>()?;
+        for folder in folders {
+            sources.check_overlap(&folder.path)?;
+            sources.folders.push(folder);
         }
         Ok(sources)
     }
@@ -85,7 +109,7 @@ impl Sources {
             self.document.entry(FOLDER).or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
         tables.as_array_of_tables_mut().context("write a folder as [[folder]]")?.push(table);
         self.save()?;
-        let folder = Folder::new(path);
+        let folder = Folder::new(path, None);
         self.folders.push(folder.clone());
         Ok(folder)
     }
@@ -151,8 +175,8 @@ impl Sources {
     }
 }
 
-fn read_path(table: &Table) -> Result<PathBuf> {
-    if let Some((key, _)) = table.iter().find(|(key, _)| *key != PATH) {
+fn read_folder(table: &Table) -> Result<Folder> {
+    if let Some((key, _)) = table.iter().find(|(key, _)| ![PATH, PLAN_MARKERS].contains(key)) {
         bail!("a [[folder]] has \"{key}\", which this version does not know");
     }
     let path = table.get(PATH).and_then(Item::as_str).context("a [[folder]] needs a path")?;
@@ -160,7 +184,25 @@ fn read_path(table: &Table) -> Result<PathBuf> {
     if !path.is_absolute() {
         bail!("the path {} must start with / or ~/", path.display());
     }
-    real_path(&path)
+    let markers = table.get(PLAN_MARKERS).map(read_markers).transpose()?;
+    Ok(Folder::new(real_path(&path)?, markers))
+}
+
+fn read_markers(item: &Item) -> Result<Vec<String>> {
+    let texts = item.as_array().and_then(|list| list.iter().map(|text| text.as_str()).collect());
+    let texts: Vec<&str> =
+        texts.with_context(|| format!("{PLAN_MARKERS} must be a list, such as [\"Status:\"]"))?;
+    let read = |text: &str| {
+        // Every line starts with an empty text.
+        if text.trim().is_empty() {
+            bail!("a text in {PLAN_MARKERS} is empty. For every markdown file, use an empty list");
+        }
+        if text.contains(char::is_control) {
+            bail!("a text in {PLAN_MARKERS} is not one line of text");
+        }
+        Ok(text.trim_start().to_owned())
+    };
+    texts.into_iter().map(read).collect()
 }
 
 #[cfg(test)]
@@ -231,7 +273,9 @@ mod tests {
         let (_dir, root) = home();
         let file = root.join("sources.toml");
         let a = text(root.join("a"));
-        let by_hand = format!("# My plans\n\n[[folder]]\npath   = '{a}/'  # the first\n");
+        let by_hand = format!(
+            "# My plans\n\n[[folder]]\npath   = '{a}/'  # the first\nplan_markers = [ 'Status:' ]\n"
+        );
         std::fs::write(&file, &by_hand).unwrap();
         let mut sources = Sources::open(&file).unwrap();
         assert_eq!(sources.folders()[0].path, root.join("a"));
@@ -267,6 +311,10 @@ mod tests {
             ("[[folder]]", "needs a path"),
             ("[[folder]]\npath = 3", "needs a path"),
             ("[[folder]]\npath = 'plans'", "must start with"),
+            ("[[folder]]\npath = '/a'\nplan_markers = 'Status:'", "must be a list"),
+            ("[[folder]]\npath = '/a'\nplan_markers = ['Status:', 3]", "must be a list"),
+            ("[[folder]]\npath = '/a'\nplan_markers = ['Status:', ' ']", "is empty"),
+            ("[[folder]]\npath = '/a'\nplan_markers = [\"a\\nb\"]", "not one line"),
             ("[[folder]]\npath = '/a'\n[[folder]]\npath = '/a/b/../c'", "is inside"),
         ] {
             let error = format!("{:#}", Sources::parse(file, text).err().expect(text));

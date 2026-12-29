@@ -207,8 +207,7 @@ impl App {
             // The tasks still work, and the docs stay as they were.
             Err(e) => return Ok(vec![format!("{e:#}, so the docs were not updated")]),
         };
-        let roots = sources.folders().iter().map(|folder| folder.path.clone()).collect();
-        let scan = docs::scan(roots);
+        let scan = docs::scan(sources.folders());
         self.store.update_docs(&scan, to_second(&ZonedDateTime::now())?)?;
         Ok(scan.warnings)
     }
@@ -750,7 +749,9 @@ pub(crate) fn already_done(item_ref: &ItemRef) -> String {
 fn missing(item_ref: &ItemRef) -> String {
     match item_ref {
         ItemRef::Task(_) => format!("{item_ref} does not exist"),
-        ItemRef::Doc(_) => format!("{item_ref} does not exist, or its folder is not a source now"),
+        ItemRef::Doc(_) => {
+            format!("{item_ref} does not exist, or its file is not a plan in a source folder now")
+        }
     }
 }
 

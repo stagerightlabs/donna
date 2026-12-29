@@ -451,6 +451,14 @@ pub fn sources(out: &mut impl Write, folders: &[Folder], style: Style) -> io::Re
         let path = style.dim(&from_home(folder.path.display().to_string()));
         let missing = if folder.exists { "" } else { "   missing" };
         writeln!(out, "  {}{:padding$}{path}{}", style.bold(&folder.name), "", style.red(missing))?;
+        if let Some(markers) = &folder.plan_markers {
+            let markers: Vec<_> = markers.iter().map(|marker| format!("\"{marker}\"")).collect();
+            let text = match markers.as_slice() {
+                [] => "every markdown file is a plan".into(),
+                markers => format!("a line of a plan starts with {}", markers.join(" or ")),
+            };
+            writeln!(out, "  {:1$}{text}", "", name_width + GAP)?;
+        }
     }
     Ok(())
 }

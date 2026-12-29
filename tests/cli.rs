@@ -1298,3 +1298,36 @@ fn plans_in_a_source_are_items() {
     let (list, warning) = donna.text(&["list", "--all"], 0);
     assert!(list.contains("Buy milk") && warning.contains("docs were not updated"), "{warning}");
 }
+
+#[test]
+fn a_source_can_say_what_marks_a_plan() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join("plans")).unwrap();
+    std::fs::write(home.join("plans/kite.md"), "# Build a kite\n\nStatus: started\n").unwrap();
+    std::fs::write(home.join("plans/note.md"), "# A note\n").unwrap();
+    let write = |markers: &str| {
+        let path = home.join("plans");
+        let text = format!("[[folder]]\npath = '{}'\nplan_markers = {markers}\n", path.display());
+        std::fs::write(home.join("sources.toml"), text).unwrap();
+    };
+    write("['Status:', '## Status']");
+    donna.json(&["edit", "doc:1", "--due", "2099-01-31"]);
+    let list = donna.text(&["source", "list"], 0).0;
+    assert!(list.contains("starts with \"Status:\" or \"## Status\""), "{list}");
+    let folder = donna.json(&["source", "list"])["folders"][0].clone();
+    assert_eq!(folder["plan_markers"], serde_json::json!(["Status:", "## Status"]));
+
+    // A typo hides the doc, but does not finish it.
+    write("['Sttaus:']");
+    assert!(!donna.text(&["list", "--all"], 0).0.contains("kite"));
+    assert!(!donna.text(&["history"], 0).0.contains("kite"));
+    assert!(donna.text(&["show", "doc:1"], 1).1.contains("not a plan"));
+    write("['']");
+    assert!(donna.text(&["list"], 0).1.contains("is empty"));
+
+    write("[]");
+    assert_eq!(donna.json(&["show", "doc:1"])["due"], "2099-01-31");
+    assert_eq!(donna.json(&["show", "doc:2"])["title"], "A note");
+    assert!(donna.text(&["source", "list"], 0).0.contains("every markdown file is a plan"));
+}
