@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0 (2026-12-29)
+
+### Features
+
+- **cli:** keep a list of plan folders ([#29](https://github.com/stagerightlabs/donna/pull/29))
+- **cli:** save every path in one form ([#27](https://github.com/stagerightlabs/donna/pull/27))
+- **cli:** copy a task's link to the clipboard ([#26](https://github.com/stagerightlabs/donna/pull/26))
+- **cli:** add tasks to the day in the order they are typed ([#24](https://github.com/stagerightlabs/donna/pull/24))
+- **cli:** add tasks from a pipe ([#23](https://github.com/stagerightlabs/donna/pull/23))
+- **cli:** act on several tasks, from a pipe too ([#22](https://github.com/stagerightlabs/donna/pull/22))
+
+### Bug Fixes
+
+- **cli:** report a clipboard program that stops early ([#28](https://github.com/stagerightlabs/donna/pull/28))
+
+### Documentation
+
+- **usage:** use general examples ([#30](https://github.com/stagerightlabs/donna/pull/30))
+
 ## 0.5.0 (2026-12-23)
 
 ### Features

@@ -1,6 +1,6 @@
 [package]
 name = "donna"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "A personal triage CLI: what needs attention now, and why"
 license = "MIT"
