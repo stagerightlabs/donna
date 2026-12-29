@@ -55,10 +55,10 @@ Tests and examples use invented data only. Never commit real tasks, rows or plan
 ```bash
 cargo install git-cliff --locked   # once
 git cliff --unreleased             # preview the next entries
-scripts/release.sh                 # bump the version, update the changelog, commit and tag
+scripts/release.sh                 # bump the version, update the changelog and commit, on a new branch
 ```
 
-The script works from an up-to-date `main` and pushes nothing. `feat` and breaking changes bump the minor version, and anything else bumps the patch version. To choose the version yourself, pass it: `scripts/release.sh 1.0.0`. `style`, `test` and `chore` commits are not listed unless they are breaking.
+The script works from an up-to-date `main` and pushes nothing. It prints the commands that open the release pull request. Merging that one tags the version and publishes it on GitHub, with its changelog section as the notes. `feat` and breaking changes bump the minor version, and anything else bumps the patch version. To choose the version yourself, pass it: `scripts/release.sh 1.0.0`. `style`, `test` and `chore` commits are not listed unless they are breaking.
 
 ## Commit Messages
 
