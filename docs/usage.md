@@ -280,7 +280,7 @@ donna source remove plans          # by its name, or its path
 
 The list starts empty. Each plan in these folders becomes an item in your lists. Donna calls it a doc, with a number such as `doc:7`. **Donna only reads the files, and never changes them.**
 
-- **A plan is a markdown file with a status line,** which starts with `**Status**:` or `**Status:**`. Donna skips any other file, such as a note.
+- **A plan is a markdown file with a status line,** which starts with `**Status**:` or `**Status:**`. Donna skips any other file, such as a note. [You can choose other text](#choose-what-marks-a-plan).
 - **A file directly in the folder is one doc.** A folder inside it is also one doc, with every plan in it. Hidden folders and symlinks are skipped.
 - **A doc starts in NEW,** and most commands work on it: `donna soon doc:7`, `donna edit doc:7 --due friday`, or `donna wait 3 doc:7`. Its title is the first heading, or the name of the folder when that holds several plans.
 - **You can rename or move a plan.** It keeps its number, deadline and place, and the links of your tasks follow it. Some disks don't save when a file was made. There, a renamed plan is a new doc.
@@ -298,6 +298,20 @@ You can also edit [`sources.toml`](data.md) by hand. Donna keeps your comments. 
 [[folder]]
 path = "~/plans"
 ```
+
+### Choose what marks a plan
+
+If your plans look different, add `plan_markers` to their folder in `sources.toml`:
+
+```toml
+[[folder]]
+path = "~/plans"
+plan_markers = ["Status:", "## Status"]
+```
+
+- **A file is a plan when one of its lines starts with one of these texts.** They replace the usual ones, and capital letters count. A line in a list, such as `- Status: done`, counts too. Example code does not.
+- **With `plan_markers = []`,** every markdown file in the folder is a plan.
+- **A doc whose file is not a plan any more is hidden,** not done. It comes back, with its deadline, when the file is a plan again.
 
 ## Open Donna in a tmux popup
 

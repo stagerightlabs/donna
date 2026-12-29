@@ -102,8 +102,8 @@ const ITEMS: &str = "
      UNION ALL
      SELECT 'doc:' || id, 1, id, title, path, created_at, done_at, in_progress FROM docs)";
 
-/// A doc whose folder is not a source any more has no position. It is hidden until the folder is
-/// a source again.
+/// A doc has no position while its folder is not a source, or its file is not a plan. It is hidden
+/// until that changes back.
 const IS_OPEN: &str = "i.done_at IS NULL AND a.position IS NOT NULL";
 
 fn select_items(rest: &str) -> String {
@@ -730,6 +730,7 @@ fn parse_optional<T, E: Into<BoxedError>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::Folder;
 
     fn at(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -1056,8 +1057,9 @@ mod tests {
         let link = root.join("a/notes.txt").to_str().unwrap().to_owned();
         store.add_task("task", Some(&link), now, &Attention::new(now)).unwrap();
         let scan = |store: &mut Store, roots: &[&Path], time: &str| {
-            let roots = roots.iter().map(|root| root.to_path_buf()).collect();
-            store.update_docs(&docs::scan(roots), at(time)).unwrap();
+            let roots: Vec<_> =
+                roots.iter().map(|root| Folder::new(root.to_path_buf(), None)).collect();
+            store.update_docs(&docs::scan(&roots), at(time)).unwrap();
         };
         scan(&mut store, &[&root], "2026-01-03T00:00:00Z");
         let refs = |store: &Store| -> Vec<String> {

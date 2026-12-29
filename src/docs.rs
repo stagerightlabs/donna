@@ -9,8 +9,9 @@ use jiff::Timestamp;
 
 use crate::app::one_line;
 use crate::paths::from_home;
+use crate::sources::Folder;
 
-/// One file of a doc that is a plan.
+/// A markdown file, such as a plan of a doc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocFile {
     pub path: String,
@@ -36,7 +37,8 @@ pub struct Doc {
     pub done_at: Option<Timestamp>,
     /// When its files went away. The same time as `done_at` means that this is what finished it.
     pub gone_at: Option<Timestamp>,
-    /// Whether it is open, and in a folder that is still a source. Only then it has a position.
+    /// Whether it is open, in a folder that is still a source, and still a plan. Only then it has
+    /// a position.
     pub is_listed: bool,
 }
 
@@ -44,19 +46,22 @@ pub struct Doc {
 pub struct Scan {
     pub roots: Vec<PathBuf>,
     pub places: Vec<Place>,
+    /// Markdown files that are no plans. One that was a plan is hidden, and does not close.
+    others: Vec<DocFile>,
     /// What could not be read. A doc there may still exist, so it must not close.
     unreadable: Vec<PathBuf>,
     pub warnings: Vec<String>,
 }
 
-/// Reads every folder in `roots`. A problem becomes a warning, and the rest is still read.
-pub fn scan(roots: Vec<PathBuf>) -> Scan {
+/// Reads every source folder. A problem becomes a warning, and the rest is still read.
+pub fn scan(sources: &[Folder]) -> Scan {
+    let roots = sources.iter().map(|source| source.path.clone()).collect();
     let mut scan = Scan { roots, ..Scan::default() };
-    for root in scan.roots.clone() {
-        for path in scan.read_folder(&root, true) {
+    for source in sources {
+        for path in scan.read_folder(&source.path, true) {
             let mut files = Vec::new();
             let is_folder = path.is_dir();
-            scan.read_plans(&path, is_folder, &mut files);
+            scan.read_plans(source, &path, is_folder, &mut files);
             let Some((first, title)) = files.first() else { continue };
             let title = match title {
                 // With several plans, the name of the folder says more than one heading.
@@ -120,13 +125,14 @@ impl Scan {
     /// Collects the plans at `path` or inside it, each with its heading.
     fn read_plans(
         &mut self,
+        source: &Folder,
         path: &Path,
         is_folder: bool,
         plans: &mut Vec<(DocFile, Option<String>)>,
     ) {
         if is_folder {
             for path in self.read_folder(path, false) {
-                self.read_plans(&path, path.is_dir(), plans);
+                self.read_plans(source, &path, path.is_dir(), plans);
             }
             return;
         }
@@ -136,9 +142,12 @@ impl Scan {
             Err(e) if e.kind() == ErrorKind::NotFound => return,
             Err(e) => return self.fail(path, &format!("can't be read: {e}")),
         };
-        let (is_plan, title) = read_plan(&String::from_utf8_lossy(&text));
-        if is_plan && let Some(text) = self.text(path) {
-            plans.push((DocFile { path: text, identity: identity(&metadata) }, title));
+        let (is_plan, title) = read_plan(&String::from_utf8_lossy(&text), source);
+        let identity = identity(&metadata);
+        if !is_plan {
+            self.others.extend(path.to_str().map(|path| DocFile { path: path.into(), identity }));
+        } else if let Some(path) = self.text(path) {
+            plans.push((DocFile { path, identity }, title));
         }
     }
 
@@ -155,20 +164,32 @@ impl Scan {
         let path = Path::new(path);
         self.unreadable.iter().any(|bad| path.starts_with(bad) || bad.starts_with(path))
     }
+
+    /// Whether a file of the doc is still there, but is not a plan now.
+    fn has_other(&self, doc: &Place) -> bool {
+        self.others.iter().any(|other| {
+            let is_same = |file: &DocFile| {
+                file.path == other.path
+                    || (file.identity.is_some() && file.identity == other.identity)
+            };
+            // After an import, only the path of the doc is known.
+            let is_inside = doc.files.is_empty() && Path::new(&other.path).starts_with(&doc.path);
+            is_inside || doc.files.iter().any(is_same)
+        })
+    }
 }
 
-/// Whether a file is a plan, which is when it has a line that starts with `**Status**:`, and its
+/// Whether a file is a plan, which is when it has a line with a marker of its source, and its
 /// first heading. Example code does not count.
-fn read_plan(text: &str) -> (bool, Option<String>) {
-    let (mut is_plan, mut title, mut fence) = (false, None, None);
+fn read_plan(text: &str, source: &Folder) -> (bool, Option<String>) {
+    let (mut is_plan, mut title, mut fence) = (!source.needs_marker(), None, None);
     for line in text.lines().map(str::trim) {
         let mark = ["```", "~~~"].into_iter().find(|mark| line.starts_with(mark));
         match (fence, mark) {
             (None, Some(_)) => fence = mark,
             (Some(open), Some(_)) if mark == Some(open) => fence = None,
             (None, None) => {
-                let item = line.strip_prefix("- ").unwrap_or(line);
-                is_plan |= item.starts_with("**Status**:") || item.starts_with("**Status:**");
+                is_plan |= source.is_marker(line);
                 if title.is_none() {
                     let heading = line.strip_prefix("# ").map(one_line);
                     title = heading.filter(|heading| !heading.is_empty());
@@ -217,14 +238,16 @@ pub fn update(known: &[Doc], scan: &Scan, now: Timestamp) -> (Vec<Doc>, Vec<(Str
                 doc.done_at = None;
             }
             doc.gone_at = None;
-        } else if is_in_source(&doc.place.path)
-            && doc.gone_at.is_none()
-            && !scan.may_exist(&doc.place.path)
-        {
-            doc.gone_at = Some(now);
-            doc.done_at = doc.done_at.or(Some(now));
+            doc.is_listed = true;
+        } else if is_in_source(&doc.place.path) && !scan.may_exist(&doc.place.path) {
+            doc.is_listed = false;
+            if doc.gone_at.is_none() && !scan.has_other(&doc.place) {
+                doc.gone_at = Some(now);
+                doc.done_at = doc.done_at.or(Some(now));
+            }
         }
-        doc.is_listed = doc.done_at.is_none() && is_in_source(&doc.place.path);
+        // What could not be read stays as it was.
+        doc.is_listed &= doc.done_at.is_none() && is_in_source(&doc.place.path);
     }
     let new = scan.places.iter().zip(&matches).filter(|(_, found)| found.is_none());
     docs.extend(new.map(|(place, _)| Doc {
@@ -341,12 +364,17 @@ mod tests {
 
         /// Scans, and returns the moved paths and the warnings.
         fn scan(&mut self) -> (Vec<(String, String)>, Vec<String>) {
-            self.scan_in(vec![self.root.clone()])
+            self.scan_in(&[Folder::new(self.root.clone(), None)])
         }
 
-        fn scan_in(&mut self, roots: Vec<PathBuf>) -> (Vec<(String, String)>, Vec<String>) {
+        fn scan_for(&mut self, markers: &[&str]) {
+            let markers = markers.iter().map(|marker| (*marker).into()).collect();
+            self.scan_in(&[Folder::new(self.root.clone(), Some(markers))]);
+        }
+
+        fn scan_in(&mut self, sources: &[Folder]) -> (Vec<(String, String)>, Vec<String>) {
             self.now += 1;
-            let scan = scan(roots);
+            let scan = scan(sources);
             let now = Timestamp::from_second(self.now).unwrap();
             let (docs, moves) = update(&self.docs, &scan, now);
             self.docs = docs;
@@ -379,6 +407,8 @@ mod tests {
     #[test]
     fn a_plan_has_a_status_line_and_a_heading() {
         let title = Some("Kite".to_owned());
+        let source = Folder::new("/plans".into(), None);
+        let read_plan = |text| read_plan(text, &source);
         for text in [
             "# Kite\n## Step 1\n**Status**: Done.",
             "intro\n#  Kite \n# Other\n- **Status:** waiting for wind",
@@ -499,10 +529,63 @@ mod tests {
         assert_eq!(home.docs, before);
         fs::rename(&away, &home.root).unwrap();
 
-        home.scan_in(Vec::new());
+        home.scan_in(&[]);
         assert!(home.listed().is_empty() && home.docs.iter().all(|doc| doc.done_at.is_none()));
         home.scan();
         assert_eq!(home.docs, before);
+    }
+
+    #[test]
+    fn a_source_can_have_its_own_markers() {
+        let source = |markers: &[&str]| {
+            Folder::new("/plans".into(), Some(markers.iter().map(|m| (*m).into()).collect()))
+        };
+        let is_plan = |markers: &[&str], text| read_plan(text, &source(markers)).0;
+        let markers = ["Status:", "## State", "- [ ]"];
+        for text in
+            ["Status: done", "  - Status: done", "# Kite\n## State\nDone", "- [ ] Buy paint"]
+        {
+            assert!(is_plan(&markers, text), "{text}");
+        }
+        for text in ["**Status**: x", "status: x", "My Status: x", "```\nStatus: x\n```", ""] {
+            assert!(!is_plan(&markers, text), "{text}");
+        }
+        assert!(is_plan(&[], "Only a note"));
+    }
+
+    #[test]
+    fn a_doc_that_is_no_plan_now_is_hidden_and_not_closed() {
+        let mut home = Home::new(&["a.md", "b/one.md", "b/two.md"]);
+        fs::write(home.root.join("b/notes.md"), "# Notes\n").unwrap();
+        home.scan();
+        let before = home.docs.clone();
+        home.scan_for(&["Sttaus:"]);
+        assert!(home.listed().is_empty() && home.docs.iter().all(|doc| doc.done_at.is_none()));
+        // A problem with the folder does not show them again.
+        let away = home.root.with_extension("away");
+        fs::rename(&home.root, &away).unwrap();
+        home.scan();
+        assert!(home.listed().is_empty());
+        fs::rename(&away, &home.root).unwrap();
+        home.scan();
+        assert_eq!(home.docs, before);
+
+        // After an import, the files of a doc are not known yet.
+        home.docs.iter_mut().for_each(|doc| doc.place.files.clear());
+        home.scan_for(&["Sttaus:"]);
+        assert!(home.docs.iter().all(|doc| doc.done_at.is_none()));
+        home.scan();
+        home.is_listed(&[(1, "a.md"), (2, "b")]);
+
+        // It closes when its own files are gone, also while it is hidden. A note does not count.
+        fs::write(home.root.join("a.md"), "# Kite\n").unwrap();
+        home.scan();
+        home.is_listed(&[(2, "b")]);
+        fs::remove_file(home.root.join("a.md")).unwrap();
+        fs::remove_file(home.root.join("b/one.md")).unwrap();
+        fs::remove_file(home.root.join("b/two.md")).unwrap();
+        home.scan();
+        assert!(home.docs.iter().all(|doc| doc.done_at.is_some() && doc.gone_at == doc.done_at));
     }
 
     #[cfg(unix)]
