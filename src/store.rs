@@ -1,7 +1,7 @@
 //! The SQLite database.
 
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -168,7 +168,11 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Store {
     conn: Connection,
+    /// The source folders that name a project, from the last scan.
+    projects: Projects,
 }
+
+type Projects = Vec<(PathBuf, Project)>;
 
 /// One change to the database, which is undone unless it is committed.
 enum Write<'a> {
@@ -238,7 +242,7 @@ impl Store {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         use_wal(&conn)?;
         migrate(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, projects: Vec::new() })
     }
 
     /// Saves everything that `work` does as one change, or nothing when it fails. It holds the
@@ -272,7 +276,7 @@ impl Store {
         let attention = Attention { position: Some(bottom(&tx)?), ..attention.clone() };
         save_attention(&tx, &item_ref, &attention)?;
         if link.is_some() {
-            attach_tasks(&tx, created_at)?;
+            attach_tasks(&tx, &self.projects, created_at)?;
         }
         tx.commit()?;
         self.item(&item_ref)?.context("the new task is missing")
@@ -349,7 +353,7 @@ impl Store {
         }
         save_attention(&tx, &main_ref, &item.attention)?;
         if new_link != old_link {
-            attach_tasks(&tx, item.attention.last_touched)?;
+            attach_tasks(&tx, &self.projects, item.attention.last_touched)?;
             // The ref can lead to another item now.
             item = find_item(&tx, &resolve(&tx, item_ref)?)?.context("the item is missing")?;
         }
@@ -388,7 +392,10 @@ impl Store {
             let gone: Option<String> = tx.query_row(gone, [id], |row| row.get(0)).optional()?;
             if let Some(path) = gone {
                 let path = from_home(path);
-                bail!("the files of {item_ref} are gone. To bring it back, restore {path}");
+                bail!(
+                    "the files of {item_ref} are gone. To bring it back, restore {path}, \
+                     for example from the trash"
+                );
             }
         }
         let changed = tx.execute(
@@ -407,7 +414,8 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Removes a task and its attention record. A doc that it was attached to stays. Returns false when the task does not exist.
+    /// Removes a task and its attention record. A doc that it was attached to stays.
+    /// Returns false when the task does not exist.
     pub fn delete_task(&mut self, item_ref: &ItemRef) -> Result<bool> {
         let ItemRef::Task(id) = item_ref else { bail!("{item_ref} is not a task") };
         let tx = Write::begin(&mut self.conn)?;
@@ -436,13 +444,15 @@ impl Store {
     /// Saves what a scan found, and attaches tasks to docs. Most scans change nothing, and then
     /// this writes nothing.
     pub fn update_docs(&mut self, scan: &Scan, now: Timestamp) -> Result<()> {
+        self.projects.clone_from(&scan.projects);
         let known = find_docs(&self.conn)?;
         let (docs, _) = docs::update(&known, scan, now);
         if docs == known {
             let tasks = find_linked_tasks(&self.conn)?;
             let wanted = docs::attach(&known, &docs, &tasks);
             let mut pairs = tasks.iter().zip(wanted);
-            if pairs.all(|(task, doc)| task.doc == doc.and_then(|i| docs[i].id)) {
+            let is_same = pairs.all(|(task, doc)| task.doc == doc.and_then(|i| docs[i].id));
+            if is_same && find_touched(&self.conn, &docs, scan, now)?.is_empty() {
                 return Ok(());
             }
         }
@@ -450,9 +460,25 @@ impl Store {
         // Another process can save the same scan first.
         let known = find_docs(&tx)?;
         let (docs, moves) = docs::update(&known, scan, now);
-        save_docs(&tx, &known, &docs, &moves, now)?;
+        save_docs(&tx, &self.projects, &known, &docs, &moves, now)?;
+        for (id, time) in find_touched(&tx, &find_docs(&tx)?, scan, now)? {
+            tx.execute(
+                "UPDATE attention SET last_touched = ?2 WHERE ref = ?1",
+                params![ItemRef::Doc(id).to_string(), time.to_string()],
+            )?;
+        }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The paths of the plans of a doc. Empty when its files are gone.
+    pub fn plan_files(&self, doc: i64) -> Result<Vec<String>> {
+        let mut query = self.conn.prepare(
+            "SELECT f.path FROM doc_files f JOIN docs d ON d.id = f.doc
+             WHERE d.id = ?1 AND d.gone_at IS NULL ORDER BY f.path",
+        )?;
+        let paths = query.query_map([doc], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(paths)
     }
 
     /// Every task, doc and attention record, as they are at one moment.
@@ -693,6 +719,27 @@ fn find_docs(conn: &Connection) -> Result<Vec<Doc>> {
     Ok(docs)
 }
 
+/// The open docs with a plan that changed after the doc was touched, and when. An edit of a plan
+/// is work on it.
+fn find_touched(
+    conn: &Connection,
+    docs: &[Doc],
+    scan: &Scan,
+    now: Timestamp,
+) -> Result<Vec<(i64, Timestamp)>> {
+    let mut touched = Vec::new();
+    for doc in docs.iter().filter(|doc| doc.is_listed) {
+        let times = doc.place.files.iter().filter_map(|file| scan.modified.get(&file.path));
+        let (Some(id), Some(newest)) = (doc.id, times.max()) else { continue };
+        // A clock can be wrong, and a time in the future would hide a stale doc.
+        let newest = (*newest).min(now);
+        if find_attention(conn, &ItemRef::Doc(id))?.last_touched < newest {
+            touched.push((id, newest));
+        }
+    }
+    Ok(touched)
+}
+
 fn find_blockers(conn: &Connection) -> Result<Blockers> {
     let docs = find_docs(conn)?;
     let mut query = conn.prepare(&format!(
@@ -732,14 +779,21 @@ fn find_linked_tasks(conn: &Connection) -> Result<Vec<LinkedTask>> {
 }
 
 /// Attaches tasks to docs after the link of a task changed.
-fn attach_tasks(conn: &Connection, now: Timestamp) -> Result<()> {
+fn attach_tasks(conn: &Connection, projects: &Projects, now: Timestamp) -> Result<()> {
     let docs = find_docs(conn)?;
-    save_docs(conn, &docs, &docs, &[], now)
+    save_docs(conn, projects, &docs, &docs, &[], now)
+}
+
+/// The project that a doc at `path` starts in.
+fn first_project(projects: &Projects, path: &str) -> Option<Project> {
+    let found = projects.iter().find(|(folder, _)| Path::new(path).starts_with(folder));
+    found.map(|(_, project)| project.clone())
 }
 
 /// Saves the docs after a scan, with the links and the tasks that follow them.
 fn save_docs(
     conn: &Connection,
+    projects: &Projects,
     known: &[Doc],
     docs: &[Doc],
     moves: &[(String, String)],
@@ -762,8 +816,10 @@ fn save_docs(
         .collect();
     // Before a doc is hidden or closed, because the task takes its place in the order.
     for (task, _) in &changed {
-        if let Some(doc) = task.doc {
-            detach(conn, task.id, doc)?;
+        if let Some(id) = task.doc {
+            let doc = docs.iter().find(|doc| doc.id == Some(id));
+            let project = doc.and_then(|doc| first_project(projects, &doc.place.path));
+            detach(conn, task.id, id, project)?;
         }
     }
     let mut ids = Vec::new();
@@ -771,12 +827,12 @@ fn save_docs(
         let old = known.get(i);
         ids.push(match doc.id {
             Some(id) if old == Some(doc) => id,
-            _ => save_doc(conn, doc, old.is_some_and(|doc| doc.is_listed), now)?,
+            _ => save_doc(conn, projects, doc, old.is_some_and(|doc| doc.is_listed), now)?,
         });
     }
     for (task, doc) in &changed {
-        if let Some(doc) = doc {
-            join(conn, task.id, ids[*doc])?;
+        if let Some(i) = doc {
+            join(conn, task.id, ids[*i], first_project(projects, &docs[*i].place.path))?;
         }
     }
     Ok(())
@@ -790,8 +846,9 @@ fn find_attention(conn: &Connection, item_ref: &ItemRef) -> Result<Attention> {
 }
 
 /// Attaches a task to a doc, which gets one record from the two. A choice about the doc wins over
-/// one about the task, except that the earlier deadline counts.
-fn join(conn: &Connection, task: i64, doc: i64) -> Result<()> {
+/// one about the task, except that the earlier deadline counts. The project of its folder, which
+/// is `first`, is no choice.
+fn join(conn: &Connection, task: i64, doc: i64, first: Option<Project>) -> Result<()> {
     let refs = [ItemRef::Task(task), ItemRef::Doc(doc)];
     let (of_task, of_doc) = (find_attention(conn, &refs[0])?, find_attention(conn, &refs[1])?);
     let started = "SELECT in_progress FROM docs WHERE id = ?1";
@@ -801,7 +858,8 @@ fn join(conn: &Connection, task: i64, doc: i64) -> Result<()> {
         || of_doc.urgency.is_some()
         || of_doc.waiting_on.is_some();
     let due = [of_task.due, of_doc.due].into_iter().flatten().min();
-    let project = of_doc.project.clone().or(of_task.project.clone());
+    let chosen = of_doc.project.clone().filter(|project| Some(project) != first.as_ref());
+    let project = chosen.or(of_task.project.clone()).or(of_doc.project.clone());
     let last_touched = of_task.last_touched;
     let mut attention = if is_chosen { of_doc } else { of_task };
     (attention.due, attention.project) = (due, project);
@@ -822,11 +880,11 @@ fn join(conn: &Connection, task: i64, doc: i64) -> Result<()> {
 }
 
 /// Makes a task its own item again. It takes the record with it, because it is the work that the
-/// choices were about, and the doc starts over.
-fn detach(conn: &Connection, task: i64, doc: i64) -> Result<()> {
+/// choices were about, and the doc starts over, in `project`.
+fn detach(conn: &Connection, task: i64, doc: i64, project: Option<Project>) -> Result<()> {
     let doc_ref = ItemRef::Doc(doc);
     let mut attention = find_attention(conn, &doc_ref)?;
-    let mut blank = Attention::new(attention.last_touched);
+    let mut blank = Attention { project, ..Attention::new(attention.last_touched) };
     if attention.position.is_some() {
         blank.position = Some(bottom(conn)?);
     } else {
@@ -846,7 +904,13 @@ fn detach(conn: &Connection, task: i64, doc: i64) -> Result<()> {
 
 /// Saves a doc that is new or that changed. A doc that starts to be listed goes to the bottom.
 /// Returns its number.
-fn save_doc(conn: &Connection, doc: &Doc, was_listed: bool, now: Timestamp) -> Result<i64> {
+fn save_doc(
+    conn: &Connection,
+    projects: &Projects,
+    doc: &Doc,
+    was_listed: bool,
+    now: Timestamp,
+) -> Result<i64> {
     let id = match doc.id {
         Some(id) => id,
         None => {
@@ -855,7 +919,8 @@ fn save_doc(conn: &Connection, doc: &Doc, was_listed: bool, now: Timestamp) -> R
                 [now.to_string()],
             )?;
             let id = conn.last_insert_rowid();
-            save_attention(conn, &ItemRef::Doc(id), &Attention::new(now))?;
+            let project = first_project(projects, &doc.place.path);
+            save_attention(conn, &ItemRef::Doc(id), &Attention { project, ..Attention::new(now) })?;
             id
         }
     };
@@ -1250,8 +1315,14 @@ mod tests {
         let plan = "# Build a kite\n**Status**: Not started.\n";
         std::fs::write(root.join("a/one.md"), plan).unwrap();
         std::fs::write(root.join("b.md"), plan).unwrap();
-        let mut store = Store::open(&dir.path().join("donna.db")).unwrap();
         let now = at("2026-01-02T03:04:05Z");
+        // Else the edit of the files is newer than each scan, and touches the docs.
+        for name in ["a/one.md", "b.md"] {
+            let file = std::fs::File::options().write(true).open(root.join(name)).unwrap();
+            let seconds = Duration::from_secs(now.as_second().try_into().unwrap());
+            file.set_modified(std::time::UNIX_EPOCH + seconds).unwrap();
+        }
+        let mut store = Store::open(&dir.path().join("donna.db")).unwrap();
         let link = root.join("a/notes.txt").to_str().unwrap().to_owned();
         store.add_task("task", Some(&link), now, &Attention::new(now)).unwrap();
         let scan = |store: &mut Store, roots: &[&Path], time: &str| {

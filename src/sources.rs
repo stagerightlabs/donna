@@ -4,15 +4,17 @@
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
+use crate::item::Project;
 use crate::paths::{expand_home, from_home, real_path};
 
 const FOLDER: &str = "folder";
 const PATH: &str = "path";
 const PLAN_MARKERS: &str = "plan_markers";
+const PROJECT: &str = "project";
 
 const DEFAULT_MARKERS: [&str; 2] = ["**Status**:", "**Status:**"];
 
@@ -29,28 +31,32 @@ pub struct Folder {
     /// markdown file is a plan.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_markers: Option<Vec<String>>,
+    /// The project that a new doc starts in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<Project>,
 }
 
 impl Folder {
     pub fn new(path: PathBuf, plan_markers: Option<Vec<String>>) -> Self {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-        Self { name, exists: path.is_dir(), path, plan_markers }
+        Self { name, exists: path.is_dir(), path, plan_markers, project: None }
     }
 
     pub fn needs_marker(&self) -> bool {
         self.plan_markers.as_ref().is_none_or(|markers| !markers.is_empty())
     }
 
-    /// Whether a line, with no spaces around it, makes its file a plan.
-    pub fn is_marker(&self, line: &str) -> bool {
+    /// The text after a marker, when a line with no spaces around it starts with one. Such a line
+    /// makes its file a plan.
+    pub fn status<'a>(&self, line: &'a str) -> Option<&'a str> {
         // The line can be in a list, and so can the marker.
-        let starts = |marker: &str| {
-            line.starts_with(marker)
-                || line.strip_prefix("- ").is_some_and(|line| line.trim_start().starts_with(marker))
+        let after = |marker: &str| {
+            let in_list = || line.strip_prefix("- ")?.trim_start().strip_prefix(marker);
+            line.strip_prefix(marker).or_else(in_list).map(str::trim)
         };
         match &self.plan_markers {
-            Some(markers) => markers.iter().any(|marker| starts(marker)),
-            None => DEFAULT_MARKERS.into_iter().any(starts),
+            Some(markers) if !markers.is_empty() => markers.iter().find_map(|m| after(m)),
+            _ => DEFAULT_MARKERS.into_iter().find_map(after),
         }
     }
 }
@@ -176,7 +182,8 @@ impl Sources {
 }
 
 fn read_folder(table: &Table) -> Result<Folder> {
-    if let Some((key, _)) = table.iter().find(|(key, _)| ![PATH, PLAN_MARKERS].contains(key)) {
+    let known = [PATH, PLAN_MARKERS, PROJECT];
+    if let Some((key, _)) = table.iter().find(|(key, _)| !known.contains(key)) {
         bail!("a [[folder]] has \"{key}\", which this version does not know");
     }
     let path = table.get(PATH).and_then(Item::as_str).context("a [[folder]] needs a path")?;
@@ -185,7 +192,13 @@ fn read_folder(table: &Table) -> Result<Folder> {
         bail!("the path {} must start with / or ~/", path.display());
     }
     let markers = table.get(PLAN_MARKERS).map(read_markers).transpose()?;
-    Ok(Folder::new(real_path(&path)?, markers))
+    let project = table.get(PROJECT).map(read_project).transpose()?;
+    Ok(Folder { project, ..Folder::new(real_path(&path)?, markers) })
+}
+
+fn read_project(item: &Item) -> Result<Project> {
+    let name = item.as_str().with_context(|| format!("{PROJECT} must be a text"))?;
+    name.parse().map_err(|e| anyhow!("{PROJECT} is \"{name}\", but {e}"))
 }
 
 fn read_markers(item: &Item) -> Result<Vec<String>> {
@@ -315,6 +328,8 @@ mod tests {
             ("[[folder]]\npath = '/a'\nplan_markers = ['Status:', 3]", "must be a list"),
             ("[[folder]]\npath = '/a'\nplan_markers = ['Status:', ' ']", "is empty"),
             ("[[folder]]\npath = '/a'\nplan_markers = [\"a\\nb\"]", "not one line"),
+            ("[[folder]]\npath = '/a'\nproject = 3", "must be a text"),
+            ("[[folder]]\npath = '/a'\nproject = 'two words'", "a project is one word"),
             ("[[folder]]\npath = '/a'\n[[folder]]\npath = '/a/b/../c'", "is inside"),
         ] {
             let error = format!("{:#}", Sources::parse(file, text).err().expect(text));

@@ -11,6 +11,7 @@ use crate::app::{Deleted, Entry, Finished, Found, History, Outcome, Projects, Re
 use crate::item::{Item, Place, Progress, Project};
 use crate::paths::from_home;
 use crate::sources::Folder;
+use crate::steps::{Plan, Plans, State};
 use crate::style::{Style, fit, width};
 use crate::triage::Group;
 
@@ -25,6 +26,8 @@ const MIN_TITLE_WIDTH: usize = 20;
 /// Where the notes start when nothing is cut. A longer title moves only its own note.
 const MAX_TITLE_COLUMN: usize = 60;
 const MAX_ROW_ID: usize = 12;
+/// The labels of `details`.
+const LABEL: usize = 9;
 
 /// Says what a command did, and where the item is now.
 pub fn result(out: &mut impl Write, result: &str, entry: &Entry, style: Style) -> io::Result<()> {
@@ -52,9 +55,17 @@ pub fn finished(
     indent: usize,
     style: Style,
 ) -> io::Result<()> {
-    for Outcome { entry, changed } in &done.items {
+    for Outcome { entry, changed, open_steps } in &done.items {
         write!(out, "{:indent$}", "")?;
         result(out, if *changed { "Done" } else { "Already done" }, entry, style)?;
+        match open_steps.filter(|_| *changed) {
+            None | Some(0) => {}
+            Some(1) => writeln!(out, "{:indent$}1 step in the doc is still open", "")?,
+            Some(count) => writeln!(out, "{:indent$}{count} steps in the doc are still open", "")?,
+        }
+    }
+    for path in done.trashed.iter().flatten() {
+        writeln!(out, "{:indent$}Moved to the trash: {}", "", from_home(path.clone()))?;
     }
     for entry in &done.released {
         write!(out, "{:indent$}", "")?;
@@ -65,7 +76,7 @@ pub fn finished(
 
 /// Says what `reopen` did, and then has a line for each item that waits again.
 pub fn reopened(out: &mut impl Write, reopened: &Reopened, style: Style) -> io::Result<()> {
-    for Outcome { entry, changed } in &reopened.items {
+    for Outcome { entry, changed, .. } in &reopened.items {
         result(out, if *changed { "Reopened" } else { "Already open" }, entry, style)?;
     }
     for entry in &reopened.held {
@@ -459,6 +470,9 @@ pub fn sources(out: &mut impl Write, folders: &[Folder], style: Style) -> io::Re
             };
             writeln!(out, "  {:1$}{text}", "", name_width + GAP)?;
         }
+        if let Some(project) = &folder.project {
+            writeln!(out, "  {:1$}new docs go to the project {project}", "", name_width + GAP)?;
+        }
     }
     Ok(())
 }
@@ -522,8 +536,9 @@ pub fn details(out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<
     let item = &entry.item;
     let attention = &item.attention;
     writeln!(out, "  {}  {}\n", style.dim(&item.item_ref.short()), style.bold(&item.title))?;
-    let mut field =
-        |label: &str, value: &str| writeln!(out, "  {}{value}", style.dim(&format!("{label:<9}")));
+    let mut field = |label: &str, value: &str| {
+        writeln!(out, "  {}{value}", style.dim(&format!("{label:<LABEL$}")))
+    };
     if let Some(project) = &attention.project {
         field("Project", &project.to_string())?;
     }
@@ -563,6 +578,45 @@ pub fn details(out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<
         field("Done", &local(done_at))?;
     }
     Ok(())
+}
+
+/// Prints the steps of each plan of a doc: a count, and then the ones that are blocked or that have
+/// a status of their own. Ends with the next step.
+pub fn plans(out: &mut impl Write, item: &Item, plans: &Plans, style: Style) -> io::Result<()> {
+    let indent = INDENT + LABEL;
+    for plan in &plans.plans {
+        write!(out, "\n  {}", style.dim(&format!("{:<LABEL$}", "Plan")))?;
+        // The path of a loose file is printed already.
+        if item.link.as_ref() != Some(&plan.path) {
+            write!(out, "{}\n{:indent$}", from_home(plan.path.clone()), "")?;
+        }
+        writeln!(out, "{}", count_steps(plan))?;
+        let is_shown = |state| matches!(state, State::Blocked | State::Other);
+        for step in plan.steps.iter().filter(|step| is_shown(step.state)) {
+            let status = if step.status.is_empty() { "no status" } else { &step.status };
+            let room = style.width.map(|columns| columns.saturating_sub(indent));
+            let text = format!("{} · {status}", step.title);
+            let text = room.map_or(text.clone(), |room| fit(&text, room.max(MIN_TITLE_WIDTH)));
+            writeln!(out, "{:indent$}{}", "", style.dim(&text))?;
+        }
+    }
+    let next = plans.next_step.as_ref().map(|next| next.title.as_str());
+    let next = next.or(plans.note.as_deref()).unwrap_or_default();
+    writeln!(out, "\n  {}{next}", style.dim(&format!("{:<LABEL$}", "Next")))
+}
+
+/// Such as `3 steps: 1 done, 2 not started`.
+fn count_steps(plan: &Plan) -> String {
+    let count = |state| plan.steps.iter().filter(|step| step.state == state).count();
+    let counts = [State::Done, State::Other, State::NotStarted, State::Blocked]
+        .map(|state| (count(state), state.name()));
+    let counts: Vec<_> =
+        counts.iter().filter(|(n, _)| *n > 0).map(|(n, name)| format!("{n} {name}")).collect();
+    match plan.steps.len() {
+        0 => "no steps with a status".into(),
+        1 => format!("1 step: {}", counts.join(", ")),
+        steps => format!("{steps} steps: {}", counts.join(", ")),
+    }
 }
 
 fn local(time: Timestamp) -> String {

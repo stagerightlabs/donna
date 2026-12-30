@@ -1,13 +1,15 @@
 //! Finds markdown plans in the source folders, and works out which known doc each one is.
 //! Donna calls a plan a doc, because `donna plan` plans the day. It never changes the files.
 
+use std::collections::HashMap;
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
+use jiff::{Timestamp, ToSpan};
 
 use crate::app::one_line;
+use crate::item::Project;
 use crate::paths::from_home;
 use crate::print::is_row_id;
 use crate::sources::Folder;
@@ -75,18 +77,26 @@ pub struct Doc {
 #[derive(Debug, Default)]
 pub struct Scan {
     pub roots: Vec<PathBuf>,
+    /// The source folders that name a project.
+    pub projects: Vec<(PathBuf, Project)>,
     pub places: Vec<Place>,
     /// Markdown files that are no plans. One that was a plan is hidden, and does not close.
     others: Vec<DocFile>,
     /// What could not be read. A doc there may still exist, so it must not close.
     unreadable: Vec<PathBuf>,
     pub warnings: Vec<String>,
+    /// When each plan was last changed.
+    pub modified: HashMap<String, Timestamp>,
 }
 
 /// Reads every source folder. A problem becomes a warning, and the rest is still read.
 pub fn scan(sources: &[Folder]) -> Scan {
     let roots = sources.iter().map(|source| source.path.clone()).collect();
-    let mut scan = Scan { roots, ..Scan::default() };
+    let projects = sources.iter().filter_map(|source| {
+        let project = source.project.clone()?;
+        Some((source.path.clone(), project))
+    });
+    let mut scan = Scan { roots, projects: projects.collect(), ..Scan::default() };
     for source in sources {
         for path in scan.read_folder(&source.path, true) {
             let mut files = Vec::new();
@@ -177,6 +187,9 @@ impl Scan {
         if !is_plan {
             self.others.extend(path.to_str().map(|path| DocFile { path: path.into(), identity }));
         } else if let Some(path) = self.text(path) {
+            if let Some(time) = modified(&metadata) {
+                self.modified.insert(path.clone(), time);
+            }
             plans.push((DocFile { path, identity }, title));
         }
     }
@@ -212,23 +225,36 @@ impl Scan {
 /// Whether a file is a plan, which is when it has a line with a marker of its source, and its
 /// first heading. Example code does not count.
 fn read_plan(text: &str, source: &Folder) -> (bool, Option<String>) {
-    let (mut is_plan, mut title, mut fence) = (!source.needs_marker(), None, None);
-    for line in text.lines().map(str::trim) {
-        let mark = ["```", "~~~"].into_iter().find(|mark| line.starts_with(mark));
-        match (fence, mark) {
-            (None, Some(_)) => fence = mark,
-            (Some(open), Some(_)) if mark == Some(open) => fence = None,
-            (None, None) => {
-                is_plan |= source.is_marker(line);
-                if title.is_none() {
-                    let heading = line.strip_prefix("# ").map(one_line);
-                    title = heading.filter(|heading| !heading.is_empty());
-                }
-            }
-            _ => {}
+    let (mut is_plan, mut title) = (!source.needs_marker(), None);
+    for line in plain_lines(text) {
+        is_plan |= source.status(line).is_some();
+        if title.is_none() {
+            let heading = line.strip_prefix("# ").map(one_line);
+            title = heading.filter(|heading| !heading.is_empty());
         }
     }
     (is_plan, title)
+}
+
+/// The lines of a markdown text that are not example code, with no spaces around them.
+pub fn plain_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut fence = None;
+    text.lines().map(str::trim).filter(move |line| {
+        let mark = ["```", "~~~"].into_iter().find(|mark| line.starts_with(mark));
+        match (fence, mark) {
+            (None, None) => return true,
+            (None, Some(_)) => fence = mark,
+            (Some(open), Some(mark)) if mark == open => fence = None,
+            _ => {}
+        }
+        false
+    })
+}
+
+/// In whole seconds, as every other time that is saved.
+fn modified(metadata: &Metadata) -> Option<Timestamp> {
+    let since = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Timestamp::from_second(since.as_secs().try_into().ok()?).ok()
 }
 
 fn name(path: &Path) -> String {
@@ -263,8 +289,10 @@ pub fn update(known: &[Doc], scan: &Scan, now: Timestamp) -> (Vec<Doc>, Vec<(Str
         if let Some(place) = matches.iter().position(|m| *m == Some(i)) {
             let place = &scan.places[place];
             add_moves(&mut moves, &doc.place, place);
+            let is_back = doc.gone_at.is_some() && doc.done_at == doc.gone_at;
+            let has_more = has_new_plan(&doc.place, place);
             doc.place = place.clone();
-            if doc.gone_at.is_some() && doc.done_at == doc.gone_at {
+            if is_back || has_more {
                 doc.done_at = None;
             }
             doc.gone_at = None;
@@ -272,7 +300,10 @@ pub fn update(known: &[Doc], scan: &Scan, now: Timestamp) -> (Vec<Doc>, Vec<(Str
         } else if is_in_source(&doc.place.path) && !scan.may_exist(&doc.place.path) {
             doc.is_listed = false;
             if doc.gone_at.is_none() && !scan.has_other(&doc.place) {
-                doc.gone_at = Some(now);
+                // `done --trash` can finish it in the same second, and the same time would say that
+                // the files did.
+                let is_equal = doc.done_at == Some(now);
+                doc.gone_at = Some(if is_equal { now + 1.second() } else { now });
                 doc.done_at = doc.done_at.or(Some(now));
             }
         }
@@ -369,6 +400,24 @@ fn find_matches(known: &[Doc], places: &[Place]) -> Vec<Option<usize>> {
         }
     }
     matches
+}
+
+/// Whether somebody added a plan to a folder, which is new work, also after the doc was finished.
+fn has_new_plan(old: &Place, new: &Place) -> bool {
+    // The folder itself can have a new name.
+    let inside = |place: &Place, file: &DocFile| {
+        Path::new(&file.path).strip_prefix(&place.path).map(Path::to_owned).ok()
+    };
+    let is_known = |file: &DocFile| {
+        old.files.iter().any(|known| {
+            inside(old, known) == inside(new, file)
+                || (known.identity.is_some() && known.identity == file.identity)
+        })
+    };
+    // With no identity, a renamed file looks new. After an import, no file is known yet.
+    let is_clear = |file: &DocFile| file.identity.is_some() || new.files.len() > old.files.len();
+    let is_new = |file: &DocFile| !is_known(file) && is_clear(file);
+    new.folder.is_some() && !old.files.is_empty() && new.files.iter().any(is_new)
 }
 
 fn add_moves(moves: &mut Vec<(String, String)>, old: &Place, new: &Place) {
@@ -576,15 +625,46 @@ mod tests {
         home.scan();
         home.is_listed(&[(1, "a.md"), (2, "b.md")]);
 
-        // When `done` finished it, it stays done, and a new file with its name is new.
-        home.docs[0].done_at = Timestamp::from_second(1000).ok();
+        // When `done` finished it, it stays done, also when its files went in the same second.
+        home.docs[0].done_at = Timestamp::from_second(home.now + 1).ok();
+        fs::rename(home.root.join("a.md"), &trash).unwrap();
+        home.scan();
+        fs::rename(&trash, home.root.join("a.md")).unwrap();
         home.scan();
         home.is_listed(&[(2, "b.md")]);
+        // Then a new file with its name is new.
         fs::remove_file(home.root.join("a.md")).unwrap();
         home.scan();
         home.write("a.md");
         home.scan();
         home.is_listed(&[(2, "b.md"), (3, "a.md")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_plan_in_a_folder_opens_a_finished_doc() {
+        let mut home = Home::new(&["a/one.md", "a/two.md", "b.md"]);
+        for doc in &mut home.docs {
+            doc.done_at = Timestamp::from_second(1000).ok();
+        }
+        // None of these is a new plan.
+        fs::write(home.root.join("a/notes.md"), "# Notes\n").unwrap();
+        home.rename("a/one.md", "a/1.md");
+        home.rename("a", "z");
+        home.write("tmp.txt");
+        home.rename("tmp.txt", "z/two.md");
+        fs::write(home.root.join("b.md"), format!("{PLAN}More.\n")).unwrap();
+        home.scan();
+        home.is_listed(&[]);
+        let files = home.docs[0].place.files.clone();
+        home.docs[0].place.files.clear();
+        home.scan();
+        home.is_listed(&[]);
+        assert_eq!(home.docs[0].place.files, files);
+
+        home.write("z/three.md");
+        home.scan();
+        home.is_listed(&[(1, "z")]);
     }
 
     #[test]

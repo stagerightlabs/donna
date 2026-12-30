@@ -1,5 +1,7 @@
 //! What each command does. The CLI and the later TUI both call this.
 
+use std::path::Path;
+
 use anyhow::{Context, Result, bail};
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, Unit, ZonedDateTime};
@@ -13,8 +15,10 @@ use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
 use crate::paths::{Paths, expand_home, from_home, real_path};
 use crate::plan::is_leftover;
 use crate::print::is_row_id;
-use crate::sources::Sources;
+use crate::sources::{Folder, Sources};
+use crate::steps::Plans;
 use crate::store::Store;
+use crate::trash;
 use crate::triage::{Group, Verdict, classify};
 use crate::walk::needs_triage;
 
@@ -61,6 +65,9 @@ pub struct Outcome {
     /// False when there was nothing to do.
     #[serde(skip)]
     pub changed: bool,
+    /// How many steps of a doc were not done when `done` finished it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_steps: Option<usize>,
 }
 
 /// What `done` did.
@@ -69,6 +76,9 @@ pub struct Finished {
     pub items: Vec<Outcome>,
     /// The items that waited on them.
     pub released: Vec<Entry>,
+    /// Every file that went to the trash, when that was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trashed: Option<Vec<String>>,
 }
 
 /// What `reopen` did.
@@ -187,6 +197,8 @@ pub struct Changes {
 
 pub struct App {
     store: Store,
+    /// The source folders, from the last scan.
+    folders: Vec<Folder>,
 }
 
 impl AsMut<Store> for App {
@@ -197,7 +209,7 @@ impl AsMut<Store> for App {
 
 impl App {
     pub fn open(paths: &Paths) -> Result<Self> {
-        Ok(Self { store: Store::open(&paths.database)? })
+        Ok(Self { store: Store::open(&paths.database)?, folders: Vec::new() })
     }
 
     /// Looks for docs in the source folders. Returns the problems that did not stop it.
@@ -209,6 +221,7 @@ impl App {
         };
         let scan = docs::scan(sources.folders());
         self.store.update_docs(&scan, to_second(&ZonedDateTime::now())?)?;
+        self.folders = sources.folders().to_vec();
         Ok(scan.warnings)
     }
 
@@ -458,9 +471,24 @@ impl App {
         Ok(Entry::new(item, &self.store.blockers()?, &ZonedDateTime::now()))
     }
 
-    /// The link of an item, in full, for the clipboard.
+    /// The plans of a doc with their steps. `None` for a task, and for a doc with no files in a
+    /// source.
+    pub fn plans(&self, item: &Item) -> Result<Option<Plans>> {
+        let (ItemRef::Doc(id), Some(path)) = (&item.item_ref, &item.link) else { return Ok(None) };
+        let source = self.folders.iter().find(|source| Path::new(path).starts_with(&source.path));
+        let Some(source) = source else { return Ok(None) };
+        let files = self.store.plan_files(*id)?;
+        Ok((!files.is_empty()).then(|| Plans::read(&files, source)))
+    }
+
+    /// The link of an item, in full, for the clipboard. For a doc, this is the plan with the next
+    /// step, or the only plan. Its folder has the plans when neither is clear.
     pub fn link(&self, item_ref: &ItemRef) -> Result<String> {
-        self.show(item_ref)?.item.link.with_context(|| {
+        let item = self.show(item_ref)?.item;
+        if let Some(file) = self.plans(&item)?.as_ref().and_then(Plans::file) {
+            return Ok(file.to_owned());
+        }
+        item.link.with_context(|| {
             let id = item_ref.short();
             format!("{item_ref} has no link to copy. To add one: donna edit {id} --link <link>")
         })
@@ -657,13 +685,52 @@ impl App {
         Ok(Entry::new(item, &self.store.blockers()?, &now))
     }
 
-    /// Finishes every item, or none when one of them does not exist.
+    /// Finishes every item, or none when one of them does not exist. A doc can have steps left,
+    /// because people forget to update them.
     pub fn done(&mut self, item_refs: &[ItemRef]) -> Result<Finished> {
         Store::batch(self, |app| {
             let before = app.released()?;
-            let items = app.outcomes(&app.pin(item_refs)?, Store::finish_item)?;
-            Ok(Finished { items, released: app.released_since(&before)? })
+            let mut items = app.outcomes(&app.pin(item_refs)?, Store::finish_item)?;
+            for outcome in &mut items {
+                let plans = app.plans(&outcome.entry.item)?;
+                outcome.open_steps = plans.map(|plans| plans.open_steps());
+            }
+            Ok(Finished { items, released: app.released_since(&before)?, trashed: None })
         })
+    }
+
+    /// Moves the files of a doc to the trash, and finishes it. Nothing changes when the trash
+    /// fails. Refuses anything that is not a doc, because the link of a task can name any file.
+    pub fn trash(&mut self, item_ref: &ItemRef) -> Result<Finished> {
+        let item = self.show(item_ref)?.item;
+        let doc = item.item_ref.clone();
+        let (ItemRef::Doc(id), Some(path)) = (&doc, &item.link) else {
+            bail!(
+                "{item_ref} has no plan in a source folder, so --trash has nothing to move. \
+                 To finish it: donna done {}",
+                item_ref.short()
+            );
+        };
+        // Another doc can have the path of one that is gone.
+        if self.store.plan_files(*id)?.is_empty() {
+            bail!("the files of {doc} are gone already");
+        }
+        let path = Path::new(path);
+        let is_inside = |source: &Folder| path != source.path && path.starts_with(&source.path);
+        if !self.folders.iter().any(is_inside) {
+            bail!("{} is not in a source folder now, so --trash does not move it", path.display());
+        }
+        let open_steps = self.plans(&item)?.map(|plans| plans.open_steps());
+        let files = files_in(path).with_context(|| format!("could not read {}", path.display()))?;
+        trash::trash(path)?;
+        let finished = self.done(std::slice::from_ref(&doc));
+        let mut finished =
+            finished.with_context(|| format!("the files of {doc} are in the trash"))?;
+        for outcome in &mut finished.items {
+            outcome.open_steps = open_steps;
+        }
+        finished.trashed = Some(files);
+        Ok(finished)
     }
 
     /// Opens finished items again. They keep their deadline, day, project, snooze and wait, and go
@@ -693,7 +760,9 @@ impl App {
         let changed: Vec<_> = changed.collect::<Result<_>>()?;
         let outcomes = item_refs.iter().zip(changed);
         outcomes
-            .map(|(item_ref, changed)| Ok(Outcome { entry: self.show(item_ref)?, changed }))
+            .map(|(item_ref, changed)| {
+                Ok(Outcome { entry: self.show(item_ref)?, changed, open_steps: None })
+            })
             .collect()
     }
 
@@ -705,7 +774,8 @@ impl App {
             for item_ref in &app.pin(item_refs)? {
                 if matches!(item_ref, ItemRef::Doc(_)) {
                     bail!(
-                        "{item_ref} is a file, so delete can't remove it. If it is finished: donna done {item_ref}"
+                        "{item_ref} is a file, so delete can't remove it. If it is finished: \
+                         donna done {item_ref}, or donna done {item_ref} --trash"
                     );
                 }
                 let mut item = app.show(item_ref)?.item;
@@ -759,6 +829,18 @@ impl App {
         self.store.import(&backup)?;
         Ok(backup.tasks.len())
     }
+}
+
+/// Every file at `path` or inside it, in order of name. A symlink counts as a file.
+fn files_in(path: &Path) -> Result<Vec<String>> {
+    if !path.symlink_metadata()?.is_dir() {
+        return Ok(vec![path.to_string_lossy().into_owned()]);
+    }
+    let entries = std::fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+    let mut paths: Vec<_> = entries.into_iter().map(|entry| entry.path()).collect();
+    paths.sort();
+    let files = paths.iter().map(|path| files_in(path)).collect::<Result<Vec<_>>>()?;
+    Ok(files.concat())
 }
 
 /// Says why an item can't be moved, and what to do about it.

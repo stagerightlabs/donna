@@ -258,7 +258,7 @@ enum Command {
         #[command(flatten)]
         scope: Scope,
     },
-    /// Show everything about a task: its link, deadline, project and state
+    /// Show everything about a task: its link, deadline, project, state and plan
     Show {
         /// The number at the start of a row, such as 3
         #[arg(value_name = "TASK")]
@@ -330,6 +330,9 @@ enum Command {
         /// Task numbers, such as 3 5 8, or - to read them from a pipe
         #[arg(value_name = "TASK", required = true)]
         tasks: Vec<Target>,
+        /// Move its plan to the trash too: the file, or the folder with everything in it
+        #[arg(long)]
+        trash: bool,
     },
     /// Bring back a finished task, such as one marked done by mistake
     Reopen {
@@ -573,10 +576,18 @@ fn run(mut cli: Cli) -> Result<()> {
         Command::Triage { .. } => walk(&mut app, &mut Terminal, &mut out, project, style)?,
         Command::Show { item_ref } => {
             let entry = app.show(&item_ref)?;
+            let plans = app.plans(&entry.item)?;
             if cli.json {
-                writeln!(out, "{}", json!(entry))?;
+                let mut entry = json!(entry);
+                if let (Value::Object(entry), Value::Object(plans)) = (&mut entry, json!(plans)) {
+                    entry.extend(plans);
+                }
+                writeln!(out, "{entry}")?;
             } else {
                 print::details(&mut out, &entry, style)?;
+                if let Some(plans) = plans {
+                    print::plans(&mut out, &entry.item, &plans, style)?;
+                }
             }
         }
         Command::Copy { item_ref } => {
@@ -632,9 +643,16 @@ fn run(mut cli: Cli) -> Result<()> {
             let entries = targets.change(|refs| app.each(refs, App::start))?;
             write_results(&mut out, text, "Started", &targets, &entries)?;
         }
-        Command::Done { tasks } => {
+        Command::Done { tasks, trash } => {
+            if trash && !matches!(tasks[..], [Target::Task(_)]) {
+                let message = "--trash moves files, so it works on one task that you type";
+                Cli::command().error(ErrorKind::ArgumentConflict, message).exit();
+            }
             let targets = Targets::read(tasks)?;
-            let finished = targets.change(|refs| app.done(refs))?;
+            let finished = targets.change(|refs| match refs {
+                [item_ref] if trash => app.trash(item_ref),
+                refs => app.done(refs),
+            })?;
             match text {
                 Some(style) => print::finished(&mut out, &finished, 0, style)?,
                 None => writeln!(out, "{}", targets.json(json!(finished)))?,

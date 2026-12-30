@@ -60,6 +60,8 @@ donna copy 3    # puts the link of task 3 on the clipboard
 
 This copies the whole link and prints it. The path of a file or folder starts at `/`, with no `~` and no quotes. It works for a finished task too. In [triage](#triage) and `donna plan`, press `c`.
 
+For a [plan](#choose-your-plan-folders), or a task that links to one, this copies the path of the file with the [next step](#see-how-far-a-plan-is). When there is no next step, it copies the path of the only file, or of the folder when that holds several.
+
 On Linux, this needs a clipboard program: `wl-copy` from the package `wl-clipboard` for Wayland, or `xclip` or `xsel` for X11. macOS has one already. Without it, or over SSH, Donna prints the link and an error, so you can select it by hand.
 
 ## See what you finished
@@ -278,7 +280,7 @@ donna source list                  # the folders on the list
 donna source remove plans          # by its name, or its path
 ```
 
-The list starts empty. Each plan in these folders becomes an item in your lists. Donna calls it a doc, with a number such as `doc:7`. **Donna only reads the files, and never changes them.**
+The list starts empty. Each plan in these folders becomes an item in your lists. Donna calls it a doc, with a number such as `doc:7`. **Donna only reads the files, and never changes them.** It moves them only when you ask, with [`donna done --trash`](#finish-a-plan).
 
 - **A plan is a markdown file with a status line,** which starts with `**Status**:` or `**Status:**`. Donna skips any other file, such as a note. [You can choose other text](#choose-what-marks-a-plan).
 - **A file directly in the folder is one doc.** A folder inside it is also one doc, with every plan in it. Hidden folders and symlinks are skipped.
@@ -300,6 +302,38 @@ donna add "Paint the shed" --link ENG-28             # or a row ID in its name, 
 - **Finishing it finishes both,** and so does moving the plan out of your folders.
 - **When it is not clear, they stay apart.** This happens when two open tasks link to one plan, or when the row ID is in the names of two docs.
 - `donna delete` removes the task and leaves the plan. `donna edit --no-link` separates them, and the task takes the choices along.
+
+### See how far a plan is
+
+`donna show doc:7` also counts the steps of each plan, and prints the next one:
+
+```text
+  Plan     ~/plans/shed/shed-pr2.md
+           3 steps: 1 done, 1 not started, 1 blocked
+           Step 3: Paint · Blocked by Step 2.
+
+  Next     PR 2, step 2: Buy paint
+```
+
+- **A step is a heading with a status line under it.** Donna reads the first words of the status: `Done`, `Not started` or `Blocked`. `Not started. Blocked by Step 2.` is blocked too. Any other status, such as `In progress`, is printed as you wrote it.
+- **The next step is the first one that is not done or blocked,** in the first plan that has steps left. When all of those are blocked, Donna says so, and does not go on to the next plan.
+- **Several plans in one folder need a number in their file names,** so that their order is clear. That is `pr2` or `pr-2`, or a number right after the name of the source folder, such as `garden-3-pond.md` in `garden`. Without one kind of number in every name, there is no next step.
+- **An edit of a plan counts as work on it,** so the doc is not stale.
+
+### Finish a plan
+
+```bash
+donna done doc:7            # leaves the files where they are
+donna done doc:7 --trash    # and moves them to the trash
+```
+
+- **Donna counts the steps that are still open,** but finishes the plan anyway.
+- **A finished plan stays done** while its files are there. When you add a new plan to its folder, it is open again.
+- **`--trash` moves the file of the plan, or its whole folder with every note in it,** and prints each file. It uses the trash of your desktop, so you can restore them. When that fails, nothing changes.
+- **`--trash` takes one plan at a time,** or a task that links to one. It refuses any other task, because a link can name any file. In triage, `d` never moves a file.
+- **`donna reopen` does not bring files back.** Restore them from the trash first.
+
+On Linux, `--trash` needs `gio`, which most desktops have, or `trash-put` from the package `trash-cli`. On macOS, it needs the command `trash`, which is in macOS 15.
 
 ### Change the list of folders
 
@@ -328,6 +362,20 @@ plan_markers = ["Status:", "## Status"]
 - **With `plan_markers = []`,** every markdown file in the folder is a plan.
 - **A doc whose file is not a plan any more is hidden,** not done. It comes back, with its deadline, when the file is a plan again.
 
+### Give a folder a project
+
+New docs can start in a [project](#projects). Add `project` to their folder in `sources.toml`:
+
+```toml
+[[folder]]
+path = "~/plans/garden"
+project = "garden"
+```
+
+- **It counts once, when Donna first sees a plan.** After that, change the project with `donna edit doc:7 -p home`, and Donna leaves it alone. The docs you have already do not move.
+- **A new doc still starts in NEW,** because this is not a decision about when to do it.
+- **The project of a task counts more.** When a task links to the plan, the item has the project that you gave the task.
+
 ## Open Donna in a tmux popup
 
 Add this to `~/.tmux.conf`, and prefix `a` opens Donna on top of your work. It leaves a prompt open for the next command, and Ctrl-D closes it.
@@ -348,7 +396,7 @@ donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 
 With one number, a command that changes a task prints that task. With several, or with `-`, it prints them in `items`, even when a pipe has only one. `donna add -` does the same.
 
-`donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`. `donna reopen --json` has the tasks that wait on it again in `held`.
+`donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`. For a plan, `done` adds the number of steps left in `open_steps`, and with `--trash`, the files in `trashed`. `donna reopen --json` has the tasks that wait on it again in `held`.
 
 | Exit code | Means |
 | --- | --- |
