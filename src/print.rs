@@ -480,10 +480,10 @@ impl Title {
     fn new(entry: &Entry, with_project: bool) -> Self {
         let project = entry.item.attention.project.as_ref().filter(|_| with_project);
         let project = project.map(|project| format!("{project}: ")).unwrap_or_default();
-        let mark = match entry.item.link.as_deref() {
-            Some(link) if is_row_id(link) => format!("  {link}"),
-            Some(_) => " ↗".into(),
-            None => String::new(),
+        let mark = match (entry.item.row_id(), &entry.item.link) {
+            (Some(row_id), _) => format!("  {row_id}"),
+            (None, Some(_)) => " ↗".into(),
+            (None, None) => String::new(),
         };
         Self { text: format!("{project}{}", entry.item.title), prefix: project.len(), mark }
     }
@@ -529,6 +529,12 @@ pub fn details(out: &mut impl Write, entry: &Entry, style: Style) -> io::Result<
     }
     if let Some(link) = &item.link {
         field("Link", &from_home(link.clone()))?;
+    }
+    if let Some(task) = &item.task {
+        field("Task", &task.item_ref.short())?;
+        if let Some(row_id) = item.row_id() {
+            field("Row", row_id)?;
+        }
     }
     if let Some(verdict) = &entry.verdict {
         field("Group", &format!("{} ({})", verdict.group.name(), verdict.reason))?;
@@ -586,6 +592,7 @@ mod tests {
             item_ref: ItemRef::Task(id),
             title: title.into(),
             link: link.map(Into::into),
+            task: None,
             created_at: epoch,
             done_at: None,
             progress: Progress::NotStarted,

@@ -286,7 +286,22 @@ The list starts empty. Each plan in these folders becomes an item in your lists.
 - **You can rename or move a plan.** It keeps its number, deadline and place, and the links of your tasks follow it. Some disks don't save when a file was made. There, a renamed plan is a new doc.
 - **When the files are gone, the doc is done.** If you bring them back, it is open again. `donna done doc:7` finishes it and leaves the files alone.
 
-About the list itself:
+### Link a task to a plan
+
+A task and its plan are one item when the task links to the plan:
+
+```bash
+donna add "Paint the shed" --link ~/plans/shed.md    # the file or folder of the plan
+donna add "Paint the shed" --link ENG-28             # or a row ID in its name, such as eng-28-shed.md
+```
+
+- **The item has the title of the task and the number of the doc.** The number of the task works too, and so does the row ID: `donna done ENG-28`.
+- **It keeps the deadline and other choices of the task.** If you made choices about both, those of the doc count, with the earlier deadline.
+- **Finishing it finishes both,** and so does moving the plan out of your folders.
+- **When it is not clear, they stay apart.** This happens when two open tasks link to one plan, or when the row ID is in the names of two docs.
+- `donna delete` removes the task and leaves the plan. `donna edit --no-link` separates them, and the task takes the choices along.
+
+### Change the list of folders
 
 - A folder counts with everything inside it, so a folder inside another source is refused.
 - Removing a source hides its docs. They come back, with their deadlines, when you add it again.

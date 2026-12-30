@@ -689,7 +689,10 @@ fn a_backup_from_the_first_format_still_works() {
     let original = include_str!("data/export-v1.json");
     donna.command(&["import", "-"]).write_stdin(original).assert().success();
     let exported = donna.json(&["export"]);
-    let original: Value = serde_json::from_str(original).unwrap();
+    let mut original: Value = serde_json::from_str(original).unwrap();
+    for task in original["tasks"].as_array_mut().unwrap() {
+        task["doc"] = Value::Null;
+    }
     assert_eq!(exported["tasks"], original["tasks"]);
     assert_eq!(exported["attention"][0]["project"], Value::Null);
 }
@@ -1244,7 +1247,8 @@ fn plans_in_a_source_are_items() {
     std::fs::write(home.join("plans/shed/one.md"), "# Paint the shed\n**Status:** Done.\n")
         .unwrap();
     std::fs::write(home.join("plans/note.md"), "# A note\n").unwrap();
-    donna.json(&["add", "Buy milk", "--link", "plans/shed/one.md"]);
+    std::fs::write(home.join("plans/shed/colors.txt"), "").unwrap();
+    donna.json(&["add", "Buy milk", "--link", "plans/shed/colors.txt"]);
     donna.json(&["source", "add", "folder", "plans"]);
 
     let list = donna.text(&["list"], 0).0;
@@ -1265,7 +1269,7 @@ fn plans_in_a_source_are_items() {
     assert_eq!((&doc["due"], &doc["project"]), (&"2099-01-31".into(), &"crafts".into()));
     assert_eq!(doc["link"], home.join("plans/kite-2.md").to_str().unwrap());
     let link = donna.json(&["show", "1"])["link"].clone();
-    assert_eq!(link, home.join("plans/hut/one.md").to_str().unwrap());
+    assert_eq!(link, home.join("plans/hut/colors.txt").to_str().unwrap());
 
     for (args, expected) in [
         (&["edit", "doc:1", "--title", "x"][..], "come from its file"),
@@ -1330,4 +1334,105 @@ fn a_source_can_say_what_marks_a_plan() {
     assert_eq!(donna.json(&["show", "doc:1"])["due"], "2099-01-31");
     assert_eq!(donna.json(&["show", "doc:2"])["title"], "A note");
     assert!(donna.text(&["source", "list"], 0).0.contains("every markdown file is a plan"));
+}
+
+#[test]
+fn a_task_and_its_plan_are_one_item() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    let write = |name: &str, title: &str| {
+        let path = home.join("plans").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("# {title}\n\n**Status**: Not started.\n")).unwrap();
+    };
+    write("eng-28-shed/one.md", "Shed plan");
+    write("kite.md", "Kite plan");
+    // Row 281 is not row 28.
+    write("eng-281-pond.md", "Pond plan");
+    donna.json(&["add", "Paint the shed", "--link", "ENG-28", "--soon", "-p", "home"]);
+    donna.json(&["add", "Build a kite", "--due", "2099-01-31", "--link", "plans/kite.md"]);
+    donna.json(&["add", "Buy milk"]);
+    donna.json(&["wait", "3", "1"]);
+    donna.json(&["wait", "2", "Robin"]);
+    donna.json(&["source", "add", "folder", "plans"]);
+
+    // The item has the title and the choices of the task, and every ref leads to it.
+    let list = donna.json(&["list"]);
+    assert_eq!(list["items"].as_array().unwrap().len(), 4, "{list}");
+    let shed = donna.json(&["show", "1"]);
+    assert_eq!((&shed["ref"], &shed["title"]), (&"doc:1".into(), &"Paint the shed".into()));
+    assert_eq!((&shed["urgency"], &shed["project"]), (&"soon".into(), &"home".into()));
+    assert_eq!(shed["link"], home.join("plans/eng-28-shed").to_str().unwrap());
+    assert_eq!(shed["task"], serde_json::json!({ "ref": "task:1", "link": "ENG-28" }));
+    for name in ["doc:1", "task:1", "ENG-28", "eng-28"] {
+        assert_eq!(donna.json(&["show", name]), shed, "{name}");
+    }
+    let kite = donna.json(&["show", "2"]);
+    assert_eq!((&kite["due"], &kite["waiting_on"]), (&"2099-01-31".into(), &"Robin".into()));
+    let text = donna.text(&["list"], 0).0;
+    assert!(text.contains("Paint the shed  ENG-28") && !text.contains("Shed plan"), "{text}");
+    let text = donna.text(&["show", "1"], 0).0;
+    assert!(text.contains("Task     1\n  Row      ENG-28\n"), "{text}");
+    assert_eq!(donna.json(&["show", "ENG-281"])["title"], "Pond plan");
+    assert!(donna.text(&["show", "ENG-2"], 1).1.contains("no task links to ENG-2"));
+
+    // A name used twice is one change, and a row ID works from a pipe.
+    let done = donna.json(&["done", "1", "doc:1"]);
+    assert_eq!(done["items"].as_array().unwrap().len(), 1);
+    assert_eq!(done["released"][0]["ref"], "task:3");
+    assert!(donna.text(&["wait", "3", "doc:1"], 1).1.contains("already done"));
+    donna.command(&["reopen", "-"]).write_stdin("eng-28\n").assert().success();
+    assert_eq!(donna.json(&["show", "3"])["group"], "waiting");
+    assert!(donna.text(&["wait", "doc:1", "1"], 1).1.contains("can't wait on itself"));
+    assert!(donna.text(&["wait", "1", "3"], 1).1.contains("already waits on doc:1"));
+
+    // The title and link are those of the task. A new link takes the choices along.
+    donna.json(&["edit", "doc:1", "--title", "Paint the old shed"]);
+    let task = donna.json(&["edit", "1", "--no-link"]);
+    assert_eq!((&task["ref"], &task["urgency"]), (&"task:1".into(), &"soon".into()));
+    assert_eq!(task["title"], "Paint the old shed");
+    let doc = donna.json(&["show", "doc:1"]);
+    assert_eq!((&doc["title"], &doc["group"]), (&"Shed plan".into(), &"new".into()));
+    assert_eq!(donna.json(&["edit", "1", "--link", "eng-28"])["ref"], "doc:1");
+
+    // Two tasks for one plan are not guessed. A choice that is needed is an error.
+    donna.json(&["add", "Sweep the shed", "--link", "ENG-28"]);
+    assert_eq!(donna.json(&["show", "1"])["ref"], "task:1");
+    let error = donna.text(&["done", "ENG-28"], 1).1;
+    assert!(error.contains("can mean several items") && error.contains("\n  doc:1  "), "{error}");
+    let deleted = donna.json(&["delete", "4"]);
+    assert_eq!(deleted["ref"], "task:4");
+    assert_eq!(donna.json(&["show", "1"])["ref"], "doc:1");
+
+    // Deleting the task leaves the plan with its choices.
+    assert!(donna.text(&["delete", "doc:1"], 1).1.contains("is a file"));
+    let deleted = donna.json(&["delete", "2"]);
+    assert_eq!((&deleted["ref"], &deleted["title"]), (&"task:2".into(), &"Build a kite".into()));
+    let kite = donna.json(&["show", "doc:3"]);
+    assert_eq!((&kite["title"], &kite["due"]), (&"Kite plan".into(), &"2099-01-31".into()));
+
+    // A backup keeps the pair. Without the source, the task is an item again.
+    let backup = donna.text(&["export"], 0).0;
+    let new = Donna::new();
+    new.command(&["import", "-"]).write_stdin(backup).assert().success();
+    for donna in [&donna, &new] {
+        let _ = donna.command(&["source", "remove", "plans"]).assert();
+        let task = donna.json(&["show", "1"]);
+        assert_eq!((&task["ref"], &task["urgency"]), (&"task:1".into(), &"soon".into()));
+        assert_eq!(donna.json(&["list", "--all"])["items"].as_array().unwrap().len(), 2);
+    }
+    donna.json(&["source", "add", "folder", "plans"]);
+    assert_eq!(donna.json(&["show", "1"])["ref"], "doc:1");
+
+    // When the files are gone, the task is done with them. When they are back, so is the task.
+    std::fs::rename(home.join("plans/eng-28-shed"), home.join("away")).unwrap();
+    assert!(donna.json(&["show", "1"])["done_at"].is_string());
+    std::fs::rename(home.join("away"), home.join("plans/eng-28-shed")).unwrap();
+    assert_eq!(donna.json(&["show", "1"])["urgency"], "soon");
+    // Another plan for the same row takes over.
+    write("eng-28-roof.md", "Roof plan");
+    std::fs::remove_dir_all(home.join("plans/eng-28-shed")).unwrap();
+    let roof = donna.json(&["show", "1"]);
+    assert_eq!((&roof["title"], &roof["urgency"]), (&"Paint the old shed".into(), &"soon".into()));
+    assert!(roof["done_at"].is_null() && roof["ref"] != "doc:1", "{roof}");
 }

@@ -3,17 +3,21 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::print::is_row_id;
 use clap::ValueEnum;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The key of an item, such as `task:12`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ItemRef {
     Task(i64),
     /// A markdown plan. The number belongs to the item, so it survives a rename of the file.
     Doc(i64),
+    /// A row ID such as `ENG-245`, as typed. The store finds the item that it means, so an item
+    /// never has this ref.
+    Row(String),
 }
 
 impl ItemRef {
@@ -21,7 +25,7 @@ impl ItemRef {
     pub fn short(&self) -> String {
         match self {
             Self::Task(id) => id.to_string(),
-            Self::Doc(_) => self.to_string(),
+            Self::Doc(_) | Self::Row(_) => self.to_string(),
         }
     }
 }
@@ -31,6 +35,7 @@ impl fmt::Display for ItemRef {
         match self {
             Self::Task(id) => write!(f, "task:{id}"),
             Self::Doc(id) => write!(f, "doc:{id}"),
+            Self::Row(row_id) => f.write_str(row_id),
         }
     }
 }
@@ -38,7 +43,7 @@ impl fmt::Display for ItemRef {
 impl FromStr for ItemRef {
     type Err = String;
 
-    /// Accepts `task:12`, or `12` as a short form, and `doc:12`.
+    /// Accepts `task:12`, or `12` as a short form, `doc:12`, and a row ID in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if text.parse::<Place>().is_ok() {
             return Err(format!(
@@ -46,13 +51,19 @@ impl FromStr for ItemRef {
                  Use the number at the start of the row."
             ));
         }
+        let row_id = text.to_uppercase();
+        if is_row_id(&row_id) {
+            return Ok(Self::Row(row_id));
+        }
         let (kind, digits): (fn(i64) -> Self, _) = match text.strip_prefix("doc:") {
             Some(digits) => (Self::Doc, digits),
             None => (Self::Task, text.strip_prefix("task:").unwrap_or(text)),
         };
         match digits.parse::<i64>() {
             Ok(id) if id > 0 && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(kind(id)),
-            _ => Err("expected a task number, such as 12, or a doc, such as doc:12".into()),
+            _ => {
+                Err("expected a task number, such as 12, a doc, such as doc:12, or a row ID".into())
+            }
         }
     }
 }
@@ -193,11 +204,31 @@ impl Attention {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AttachedTask {
+    #[serde(rename = "ref")]
+    pub item_ref: ItemRef,
+    /// What names the doc: a path or a row ID.
+    pub link: Option<String>,
+}
+
+impl Item {
+    /// The row ID that the item, or its task, links to.
+    pub fn row_id(&self) -> Option<&str> {
+        let link = self.task.as_ref().map_or(&self.link, |task| &task.link);
+        link.as_deref().filter(|link| is_row_id(link))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Item {
     #[serde(rename = "ref")]
     pub item_ref: ItemRef,
     pub title: String,
+    /// For a doc, the path of its file or folder.
     pub link: Option<String>,
+    /// The task that is attached to a doc. The doc then has its title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<AttachedTask>,
     pub created_at: Timestamp,
     pub done_at: Option<Timestamp>,
     pub progress: Progress,
@@ -243,13 +274,12 @@ mod tests {
         assert_eq!(ItemRef::Task(12).short().parse(), Ok(ItemRef::Task(12)));
         assert_eq!(ItemRef::Task(12).to_string(), "task:12");
         assert_eq!("doc:12".parse(), Ok(ItemRef::Doc(12)));
+        assert_eq!("eng-12".parse(), Ok(ItemRef::Row("ENG-12".into())));
         assert_eq!(
             (ItemRef::Doc(12).short(), ItemRef::Doc(12).to_string()),
             ("doc:12".into(), "doc:12".into())
         );
-        for text in
-            ["", "task:", "0", "-1", "+1", "ENG-245", "task:1x", "doc:", "doc:0", "doc:task:1"]
-        {
+        for text in ["", "task:", "0", "-1", "+1", "task:1x", "doc:", "doc:0", "doc:task:1"] {
             assert!(text.parse::<ItemRef>().is_err(), "{text:?}");
         }
     }

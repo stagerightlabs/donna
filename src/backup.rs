@@ -44,7 +44,7 @@ struct OldBackup<A> {
     _format: u32,
     donna_version: String,
     exported_at: Timestamp,
-    tasks: Vec<TaskRecord>,
+    tasks: Vec<OldTaskRecord>,
     attention: Vec<A>,
 }
 
@@ -55,7 +55,7 @@ impl<A: Into<AttentionRecord>> From<OldBackup<A>> for Backup {
             format: FORMAT,
             donna_version: old.donna_version,
             exported_at: old.exported_at,
-            tasks: old.tasks,
+            tasks: old.tasks.into_iter().map(Into::into).collect(),
             docs: Vec::new(),
             attention,
         }
@@ -76,6 +76,30 @@ pub struct TaskRecord {
     #[serde(deserialize_with = "Option::deserialize")]
     pub done_at: Option<Timestamp>,
     pub in_progress: bool,
+    /// The number of the doc that it is attached to, which then has its attention record.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub doc: Option<i64>,
+}
+
+/// Formats 1 and 2 had no docs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldTaskRecord {
+    id: i64,
+    title: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    link: Option<String>,
+    created_at: Timestamp,
+    #[serde(deserialize_with = "Option::deserialize")]
+    done_at: Option<Timestamp>,
+    in_progress: bool,
+}
+
+impl From<OldTaskRecord> for TaskRecord {
+    fn from(old: OldTaskRecord) -> Self {
+        let OldTaskRecord { id, title, link, created_at, done_at, in_progress } = old;
+        Self { id, title, link, created_at, done_at, in_progress, doc: None }
+    }
 }
 
 /// A backup leaves out what identifies the files on this disk, because it means nothing on another.
@@ -252,7 +276,7 @@ impl Backup {
     }
 
     fn open_refs(&self) -> BTreeSet<ItemRef> {
-        let open = self.tasks.iter().filter(|task| task.done_at.is_none());
+        let open = self.tasks.iter().filter(|task| task.done_at.is_none() && task.doc.is_none());
         let docs = self.docs.iter().filter(|doc| doc.done_at.is_none());
         open.map(|task| ItemRef::Task(task.id))
             .chain(docs.map(|doc| ItemRef::Doc(doc.id)))
@@ -295,6 +319,17 @@ impl Backup {
                 bail!("{item_ref} is there twice");
             }
         }
+        let (mut attached, mut with_task) = (HashSet::new(), HashSet::new());
+        for (task, doc) in self.tasks.iter().filter_map(|task| Some((task, task.doc?))) {
+            let (task, doc) = (ItemRef::Task(task.id), ItemRef::Doc(doc));
+            if !items.contains(&doc.to_string()) {
+                bail!("{task} is attached to {doc}, which is not there");
+            }
+            if !with_task.insert(doc.to_string()) {
+                bail!("{doc} has two tasks");
+            }
+            attached.insert(task);
+        }
         let mut attention = HashSet::new();
         for record in &self.attention {
             let item_ref = &record.item_ref;
@@ -319,6 +354,9 @@ impl Backup {
                 // An open doc with no position is hidden, because its folder is not a source.
                 None if open.contains(item_ref) && matches!(item_ref, ItemRef::Task(_)) => {
                     bail!("{item_ref} has no position")
+                }
+                Some(_) if attached.contains(item_ref) => {
+                    bail!("{item_ref} is attached to a doc but has a position")
                 }
                 Some(_) if !open.contains(item_ref) => {
                     bail!("{item_ref} is finished but has a position")
@@ -437,6 +475,8 @@ mod tests {
             (error(|v| v["docs"][0]["title"] = json!("")), "the title of doc:1 "),
             (error(|v| v["docs"][0]["path"] = json!("kite.md")), "the path of doc:1 "),
             (error(|v| v["docs"][1]["done_at"] = json!(null)), "doc:2 is open but has no files"),
+            (error(|v| v["tasks"][3]["doc"] = json!(9)), "attached to doc:9, which is not there"),
+            (error(|v| v["tasks"][0]["doc"] = json!(4)), "doc:4 has two tasks"),
             (error(|v| copy_first(v, "docs")), "doc:1 is there twice"),
             (error(|v| copy_first(v, "tasks")), "task:1 is there twice"),
             (error(|v| copy_first(v, "attention")), "task:1 has two attention records"),

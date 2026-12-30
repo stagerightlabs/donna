@@ -49,6 +49,7 @@ fn build(id: usize, title: String, spec: Spec, now: &ZonedDateTime) -> Item {
         item_ref: ItemRef::Task(id as i64),
         title,
         link: None,
+        task: None,
         created_at: to_second(created),
         done_at: spec.done.then(|| to_second(touched.clone())),
         progress: if spec.started { Progress::InProgress } else { Progress::NotStarted },

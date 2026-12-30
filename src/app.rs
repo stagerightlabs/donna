@@ -212,6 +212,24 @@ impl App {
         Ok(scan.warnings)
     }
 
+    /// The refs to use for a whole change, each item once. A row ID becomes a number, because the
+    /// change can be to the link that has the row ID.
+    fn pin(&self, item_refs: &[ItemRef]) -> Result<Vec<ItemRef>> {
+        let (mut pinned, mut seen) = (Vec::new(), Vec::new());
+        for item_ref in item_refs {
+            let item = self.show(item_ref)?.item;
+            if seen.contains(&item.item_ref) {
+                continue;
+            }
+            seen.push(item.item_ref.clone());
+            pinned.push(match item_ref {
+                ItemRef::Row(_) => item.task.map_or(item.item_ref, |task| task.item_ref),
+                _ => item_ref.clone(),
+            });
+        }
+        Ok(pinned)
+    }
+
     /// Uses `act` on each item, and saves all of it or nothing. Returns the items as they are
     /// after the last one.
     pub fn each(
@@ -220,7 +238,8 @@ impl App {
         mut act: impl FnMut(&mut Self, &ItemRef) -> Result<Entry>,
     ) -> Result<Vec<Entry>> {
         Store::batch(self, |app| {
-            for item_ref in item_refs {
+            let item_refs = app.pin(item_refs)?;
+            for item_ref in &item_refs {
                 act(app, item_ref)?;
             }
             item_refs.iter().map(|item_ref| app.show(item_ref)).collect()
@@ -321,7 +340,9 @@ impl App {
         if let Some(project) = project {
             self.check_exists(project)?;
         }
-        if self.show(item_ref)?.item.done_at.is_some() {
+        let item = self.show(item_ref)?.item;
+        let item_ref = &item.item_ref;
+        if item.done_at.is_some() {
             bail!(already_done(item_ref));
         }
         let now = ZonedDateTime::now();
@@ -449,7 +470,9 @@ impl App {
     /// it does not touch the item: a stale one stays stale, and a snooze that is over stays in TODAY.
     pub fn set(&mut self, item_ref: &ItemRef, changes: Changes) -> Result<Entry> {
         let Changes { due, filing, title, link } = changes;
-        if matches!(item_ref, ItemRef::Doc(_)) && (title.is_some() || link.is_some()) {
+        let item = self.show(item_ref)?.item;
+        let is_file = matches!(item.item_ref, ItemRef::Doc(_)) && item.task.is_none();
+        if is_file && (title.is_some() || link.is_some()) {
             bail!("the title and link of {item_ref} come from its file. Edit or move the file.");
         }
         let title = title.map(|title| stored_title(&title)).transpose()?;
@@ -463,7 +486,10 @@ impl App {
                 item.title = title;
             }
             if let Some(link) = link {
-                item.link = link;
+                match &mut item.task {
+                    Some(task) => task.link = link,
+                    None => item.link = link,
+                }
             }
             if let Some(filing) = filing {
                 filing.apply(&mut item.attention);
@@ -530,8 +556,8 @@ impl App {
         })
     }
 
-    /// Waits on a person or event, or on an item: `3`, `task:3`, `doc:3`, or the row ID that a
-    /// task links to.
+    /// Waits on a person or event, or on an item: `3`, `task:3`, `doc:3`, or the row ID of
+    /// one.
     /// Keeps a snooze, which then says when to follow up.
     pub fn wait(&mut self, item_ref: &ItemRef, who: &str) -> Result<Entry> {
         let who = one_line(who);
@@ -554,17 +580,21 @@ impl App {
 
     /// Returns the text to save for a wait. Refuses a task that could never release the item.
     fn check_blocker(&self, item_ref: &ItemRef, who: String) -> Result<String> {
+        let item = self.show(item_ref)?.item;
+        let item_ref = &item.item_ref;
         let blockers = self.store.blockers()?;
-        if blockers.get(item_ref).is_some_and(|task| task.is_done) {
+        if item.done_at.is_some() {
             bail!(already_done(item_ref));
         }
         let (who, blocker) = match who.parse::<ItemRef>() {
-            Ok(blocker) if blocker == *item_ref => bail!("{item_ref} can't wait on itself"),
-            Ok(blocker) => {
+            Ok(blocker @ (ItemRef::Task(_) | ItemRef::Doc(_))) => {
                 let task = blockers.get(&blocker).with_context(|| missing(&blocker))?;
+                if task.item_ref == *item_ref {
+                    bail!("{item_ref} can't wait on itself");
+                }
                 (blocker.to_string(), Some(task))
             }
-            Err(_) => {
+            Ok(ItemRef::Row(_)) | Err(_) => {
                 let who = blockers.row_id(&who).unwrap_or(who);
                 let task = blockers.find(item_ref, &who);
                 (who, task)
@@ -631,7 +661,7 @@ impl App {
     pub fn done(&mut self, item_refs: &[ItemRef]) -> Result<Finished> {
         Store::batch(self, |app| {
             let before = app.released()?;
-            let items = app.outcomes(item_refs, Store::finish_item)?;
+            let items = app.outcomes(&app.pin(item_refs)?, Store::finish_item)?;
             Ok(Finished { items, released: app.released_since(&before)? })
         })
     }
@@ -641,7 +671,7 @@ impl App {
     pub fn reopen(&mut self, item_refs: &[ItemRef]) -> Result<Reopened> {
         Store::batch(self, |app| {
             let before = app.released()?;
-            let items = app.outcomes(item_refs, Store::reopen_item)?;
+            let items = app.outcomes(&app.pin(item_refs)?, Store::reopen_item)?;
             let after = app.released()?;
             let held = before
                 .iter()
@@ -672,13 +702,18 @@ impl App {
         Store::batch(self, |app| {
             let (before, old) = (app.released()?, app.store.blockers()?);
             let mut items = Vec::new();
-            for item_ref in item_refs {
+            for item_ref in &app.pin(item_refs)? {
                 if matches!(item_ref, ItemRef::Doc(_)) {
                     bail!(
                         "{item_ref} is a file, so delete can't remove it. If it is finished: donna done {item_ref}"
                     );
                 }
-                items.push(Entry { verdict: None, ..app.show(item_ref)? });
+                let mut item = app.show(item_ref)?.item;
+                // Only the task goes. The doc that it was attached to keeps the choices.
+                if let Some(task) = item.task.take() {
+                    (item.item_ref, item.link) = (task.item_ref, task.link);
+                }
+                items.push(Entry { item, verdict: None, priority: None });
                 app.store.delete_task(item_ref)?;
             }
             let new = app.store.blockers()?;
@@ -752,6 +787,7 @@ fn missing(item_ref: &ItemRef) -> String {
         ItemRef::Doc(_) => {
             format!("{item_ref} does not exist, or its file is not a plan in a source folder now")
         }
+        ItemRef::Row(_) => format!("nothing has the row ID {item_ref}"),
     }
 }
 
@@ -765,6 +801,7 @@ fn has_words(item: &Item, words: &[&str]) -> bool {
         attention.project.as_ref().map(ToString::to_string),
         // The home folder is in most paths, so it would match nearly everything.
         item.link.clone().map(from_home),
+        item.row_id().map(Into::into),
         waiting_on,
     ];
     let fields: Vec<_> = fields.into_iter().flatten().map(|text| text.to_lowercase()).collect();
