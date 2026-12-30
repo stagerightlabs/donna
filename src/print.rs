@@ -459,6 +459,9 @@ pub fn sources(out: &mut impl Write, folders: &[Folder], style: Style) -> io::Re
             };
             writeln!(out, "  {:1$}{text}", "", name_width + GAP)?;
         }
+        if let Some(project) = &folder.project {
+            writeln!(out, "  {:1$}new docs go to the project {project}", "", name_width + GAP)?;
+        }
     }
     Ok(())
 }

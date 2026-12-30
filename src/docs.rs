@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 
 use crate::app::one_line;
+use crate::item::Project;
 use crate::paths::from_home;
 use crate::print::is_row_id;
 use crate::sources::Folder;
@@ -75,6 +76,8 @@ pub struct Doc {
 #[derive(Debug, Default)]
 pub struct Scan {
     pub roots: Vec<PathBuf>,
+    /// The source folders that name a project.
+    pub projects: Vec<(PathBuf, Project)>,
     pub places: Vec<Place>,
     /// Markdown files that are no plans. One that was a plan is hidden, and does not close.
     others: Vec<DocFile>,
@@ -86,7 +89,11 @@ pub struct Scan {
 /// Reads every source folder. A problem becomes a warning, and the rest is still read.
 pub fn scan(sources: &[Folder]) -> Scan {
     let roots = sources.iter().map(|source| source.path.clone()).collect();
-    let mut scan = Scan { roots, ..Scan::default() };
+    let projects = sources.iter().filter_map(|source| {
+        let project = source.project.clone()?;
+        Some((source.path.clone(), project))
+    });
+    let mut scan = Scan { roots, projects: projects.collect(), ..Scan::default() };
     for source in sources {
         for path in scan.read_folder(&source.path, true) {
             let mut files = Vec::new();

@@ -1436,3 +1436,59 @@ fn a_task_and_its_plan_are_one_item() {
     assert_eq!((&roof["title"], &roof["urgency"]), (&"Paint the old shed".into(), &"soon".into()));
     assert!(roof["done_at"].is_null() && roof["ref"] != "doc:1", "{roof}");
 }
+
+#[test]
+fn a_source_can_give_new_docs_a_project() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join("plans")).unwrap();
+    let write = |name: &str| {
+        let text = format!("# {name}\n\n**Status**: Not started.\n");
+        std::fs::write(home.join("plans").join(name), text).unwrap();
+    };
+    let source = |rest: &str| {
+        let path = home.join("plans");
+        let text = format!("[[folder]]\npath = '{}'\n{rest}\n", path.display());
+        std::fs::write(home.join("sources.toml"), text).unwrap();
+    };
+    let project = |item: &str| donna.json(&["show", item])["project"].clone();
+    write("old.md");
+    source("");
+    assert_eq!(project("doc:1"), Value::Null);
+
+    // Only a new doc gets it, and that is no decision.
+    source("project = 'Crafts'");
+    write("kite.md");
+    donna.json(&["add", "Paint the shed", "--link", "./plans/shed.md", "-p", "home"]);
+    donna.json(&["add", "Dig a pond", "--link", "./plans/pond.md"]);
+    write("pond.md");
+    write("shed.md");
+    assert_eq!((project("doc:1"), project("doc:2")), (Value::Null, "crafts".into()));
+    assert_eq!(donna.json(&["show", "doc:2"])["group"], "new");
+    let (shed, pond) = (donna.json(&["show", "1"]), donna.json(&["show", "2"]));
+    assert_eq!((&shed["project"], &pond["project"]), (&"home".into(), &"crafts".into()));
+    assert!(shed["ref"].as_str().unwrap().starts_with("doc:"));
+    assert!(donna.text(&["source", "list"], 0).0.contains("new docs go to the project crafts"));
+    assert_eq!(donna.json(&["source", "list"])["folders"][0]["project"], "crafts");
+
+    // A later scan does not put it back, and a task that comes later wins too.
+    donna.json(&["edit", "doc:2", "--no-project"]);
+    assert_eq!(project("doc:2"), Value::Null);
+    donna.json(&["edit", "2", "--no-link"]);
+    let pond = pond["ref"].as_str().unwrap();
+    assert_eq!((project("2"), project(pond)), ("crafts".into(), "crafts".into()));
+    donna.json(&["edit", "2", "-p", "garden"]);
+    donna.json(&["edit", "2", "--link", "plans/pond.md"]);
+    assert_eq!(project(pond), "garden");
+    donna.json(&["edit", "1", "--no-link"]);
+    assert_eq!(project(shed["ref"].as_str().unwrap()), "crafts");
+
+    // A project that somebody chose for the doc stays.
+    donna.json(&["edit", "doc:2", "-p", "sky"]);
+    donna.json(&["add", "Fly it", "--link", "plans/kite.md", "-p", "home"]);
+    assert_eq!(project("doc:2"), "sky");
+
+    source("project = 'two words'");
+    let (list, warning) = donna.text(&["list"], 0);
+    assert!(list.contains("Fly it") && warning.contains("a project is one word"), "{warning}");
+}

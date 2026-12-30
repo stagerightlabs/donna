@@ -328,6 +328,20 @@ plan_markers = ["Status:", "## Status"]
 - **With `plan_markers = []`,** every markdown file in the folder is a plan.
 - **A doc whose file is not a plan any more is hidden,** not done. It comes back, with its deadline, when the file is a plan again.
 
+### Give a folder a project
+
+New docs can start in a [project](#projects). Add `project` to their folder in `sources.toml`:
+
+```toml
+[[folder]]
+path = "~/plans/garden"
+project = "garden"
+```
+
+- **It counts once, when Donna first sees a plan.** After that, change the project with `donna edit doc:7 -p home`, and Donna leaves it alone. The docs you have already do not move.
+- **A new doc still starts in NEW,** because this is not a decision about when to do it.
+- **The project of a task counts more.** When a task links to the plan, the item has the project that you gave the task.
+
 ## Open Donna in a tmux popup
 
 Add this to `~/.tmux.conf`, and prefix `a` opens Donna on top of your work. It leaves a prompt open for the next command, and Ctrl-D closes it.
