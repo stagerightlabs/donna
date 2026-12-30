@@ -1,5 +1,7 @@
 //! What each command does. The CLI and the later TUI both call this.
 
+use std::path::Path;
+
 use anyhow::{Context, Result, bail};
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, Unit, ZonedDateTime};
@@ -13,7 +15,8 @@ use crate::item::{Attention, Item, ItemRef, Place, Progress, Project, Urgency};
 use crate::paths::{Paths, expand_home, from_home, real_path};
 use crate::plan::is_leftover;
 use crate::print::is_row_id;
-use crate::sources::Sources;
+use crate::sources::{Folder, Sources};
+use crate::steps::Plans;
 use crate::store::Store;
 use crate::triage::{Group, Verdict, classify};
 use crate::walk::needs_triage;
@@ -187,6 +190,8 @@ pub struct Changes {
 
 pub struct App {
     store: Store,
+    /// The source folders, from the last scan.
+    folders: Vec<Folder>,
 }
 
 impl AsMut<Store> for App {
@@ -197,7 +202,7 @@ impl AsMut<Store> for App {
 
 impl App {
     pub fn open(paths: &Paths) -> Result<Self> {
-        Ok(Self { store: Store::open(&paths.database)? })
+        Ok(Self { store: Store::open(&paths.database)?, folders: Vec::new() })
     }
 
     /// Looks for docs in the source folders. Returns the problems that did not stop it.
@@ -209,6 +214,7 @@ impl App {
         };
         let scan = docs::scan(sources.folders());
         self.store.update_docs(&scan, to_second(&ZonedDateTime::now())?)?;
+        self.folders = sources.folders().to_vec();
         Ok(scan.warnings)
     }
 
@@ -456,6 +462,16 @@ impl App {
     pub fn show(&self, item_ref: &ItemRef) -> Result<Entry> {
         let item = self.store.item(item_ref)?.with_context(|| missing(item_ref))?;
         Ok(Entry::new(item, &self.store.blockers()?, &ZonedDateTime::now()))
+    }
+
+    /// The plans of a doc with their steps. `None` for a task, and for a doc with no files in a
+    /// source.
+    pub fn plans(&self, item: &Item) -> Result<Option<Plans>> {
+        let (ItemRef::Doc(id), Some(path)) = (&item.item_ref, &item.link) else { return Ok(None) };
+        let source = self.folders.iter().find(|source| Path::new(path).starts_with(&source.path));
+        let Some(source) = source else { return Ok(None) };
+        let files = self.store.plan_files(*id)?;
+        Ok((!files.is_empty()).then(|| Plans::read(&files, source)))
     }
 
     /// The link of an item, in full, for the clipboard.

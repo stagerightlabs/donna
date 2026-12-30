@@ -1492,3 +1492,76 @@ fn a_source_can_give_new_docs_a_project() {
     let (list, warning) = donna.text(&["list"], 0);
     assert!(list.contains("Fly it") && warning.contains("a project is one word"), "{warning}");
 }
+
+#[test]
+fn show_has_the_steps_of_a_plan() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("garden/shed")).unwrap();
+    let write = |name: &str, steps: &[&str]| {
+        let mut text = format!("# {name}\n");
+        for (i, status) in steps.iter().enumerate() {
+            text += &format!("\n### Step {}: Part {}\n\n**Status**: {status}\n", i + 1, i + 1);
+        }
+        std::fs::write(home.join("garden").join(name), text).unwrap();
+    };
+    write("shed/hut-pr10.md", &["Not started."]);
+    write("shed/shed-pr2.md", &["Done.", "In progress, one tin left.", "Blocked by Step 2."]);
+    donna.json(&["source", "add", "folder", "garden"]);
+    donna.json(&["add", "Paint the shed", "--link", "garden/shed"]);
+
+    let text = donna.text(&["show", "1"], 0).0;
+    for expected in [
+        "garden/shed/shed-pr2.md\n           3 steps: 1 done, 1 other, 1 blocked\n",
+        "           Step 2: Part 2 · In progress, one tin left.\n",
+        "           Step 3: Part 3 · Blocked by Step 2.\n",
+        "  Next     PR 2, step 2: Part 2\n",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    let item = donna.json(&["show", "1"]);
+    let pr2 = home.join("garden/shed/shed-pr2.md");
+    let next = serde_json::json!({ "path": pr2, "title": "PR 2, step 2: Part 2" });
+    assert_eq!(item["next_step"], next);
+    let step = serde_json::json!({ "title": "Step 1: Part 1", "state": "done", "status": "Done." });
+    assert_eq!(item["plans"][0]["steps"][0], step);
+
+    // The next plan takes over when the first is gone.
+    std::fs::remove_file(pr2).unwrap();
+    assert!(donna.text(&["show", "1"], 0).0.contains("  Next     PR 10, step 1: Part 1\n"));
+    write("shed/notes.md", &["Not started."]);
+    assert_eq!(donna.json(&["show", "1"])["next_step"], Value::Null);
+    assert!(donna.text(&["show", "1"], 0).0.contains("  Next     not clear"));
+
+    // The path of a loose file is printed once. A plain task has no plans.
+    write("garden-3-pond.md", &["Not started."]);
+    let text = donna.text(&["show", "doc:2"], 0).0;
+    assert!(
+        text.ends_with("  Plan     1 step: 1 not started\n\n  Next     Plan 3, step 1: Part 1\n")
+    );
+    donna.json(&["add", "Buy milk"]);
+    assert!(donna.json(&["show", "2"]).get("plans").is_none());
+}
+
+#[test]
+fn an_edit_of_a_plan_counts_as_work() {
+    use std::time::{Duration, SystemTime};
+    let donna = Donna::new();
+    std::fs::create_dir(donna.home.path().join("plans")).unwrap();
+    let path = donna.home.path().join("plans/kite.md");
+    std::fs::write(&path, "# Kite\n\n**Status**: Not started.\n").unwrap();
+    donna.json(&["source", "add", "folder", "plans"]);
+    donna.json(&["soon", "doc:1"]);
+    let age = |days: u64| {
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+    };
+    age(20);
+    let database = rusqlite::Connection::open(donna.home.path().join("donna.db")).unwrap();
+    let touched = "UPDATE attention
+                   SET last_touched = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-10 days')";
+    database.execute(touched, []).unwrap();
+    assert_eq!(donna.json(&["show", "doc:1"])["group"], "stale");
+    age(2);
+    assert_eq!(donna.json(&["show", "doc:1"])["group"], "soon");
+}

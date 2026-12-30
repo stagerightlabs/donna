@@ -14,6 +14,7 @@ pub mod paths;
 pub mod plan;
 pub mod print;
 pub mod sources;
+pub mod steps;
 pub mod store;
 pub mod style;
 pub mod terminal;

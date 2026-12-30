@@ -301,6 +301,23 @@ donna add "Paint the shed" --link ENG-28             # or a row ID in its name, 
 - **When it is not clear, they stay apart.** This happens when two open tasks link to one plan, or when the row ID is in the names of two docs.
 - `donna delete` removes the task and leaves the plan. `donna edit --no-link` separates them, and the task takes the choices along.
 
+### See how far a plan is
+
+`donna show doc:7` also counts the steps of each plan, and prints the next one:
+
+```text
+  Plan     ~/plans/shed/shed-pr2.md
+           3 steps: 1 done, 1 not started, 1 blocked
+           Step 3: Paint · Blocked by Step 2.
+
+  Next     PR 2, step 2: Buy paint
+```
+
+- **A step is a heading with a status line under it.** Donna reads the first words of the status: `Done`, `Not started` or `Blocked`. `Not started. Blocked by Step 2.` is blocked too. Any other status, such as `In progress`, is printed as you wrote it.
+- **The next step is the first one that is not done or blocked,** in the first plan that has steps left. When all of those are blocked, Donna says so, and does not go on to the next plan.
+- **Several plans in one folder need a number in their file names,** so that their order is clear. That is `pr2` or `pr-2`, or a number right after the name of the source folder, such as `garden-3-pond.md` in `garden`. Without one kind of number in every name, there is no next step.
+- **An edit of a plan counts as work on it,** so the doc is not stale.
+
 ### Change the list of folders
 
 - A folder counts with everything inside it, so a folder inside another source is refused.

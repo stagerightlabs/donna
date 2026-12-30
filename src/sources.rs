@@ -46,16 +46,17 @@ impl Folder {
         self.plan_markers.as_ref().is_none_or(|markers| !markers.is_empty())
     }
 
-    /// Whether a line, with no spaces around it, makes its file a plan.
-    pub fn is_marker(&self, line: &str) -> bool {
+    /// The text after a marker, when a line with no spaces around it starts with one. Such a line
+    /// makes its file a plan.
+    pub fn status<'a>(&self, line: &'a str) -> Option<&'a str> {
         // The line can be in a list, and so can the marker.
-        let starts = |marker: &str| {
-            line.starts_with(marker)
-                || line.strip_prefix("- ").is_some_and(|line| line.trim_start().starts_with(marker))
+        let after = |marker: &str| {
+            let in_list = || line.strip_prefix("- ")?.trim_start().strip_prefix(marker);
+            line.strip_prefix(marker).or_else(in_list).map(str::trim)
         };
         match &self.plan_markers {
-            Some(markers) => markers.iter().any(|marker| starts(marker)),
-            None => DEFAULT_MARKERS.into_iter().any(starts),
+            Some(markers) if !markers.is_empty() => markers.iter().find_map(|m| after(m)),
+            _ => DEFAULT_MARKERS.into_iter().find_map(after),
         }
     }
 }

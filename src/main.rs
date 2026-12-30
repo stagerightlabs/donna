@@ -258,7 +258,7 @@ enum Command {
         #[command(flatten)]
         scope: Scope,
     },
-    /// Show everything about a task: its link, deadline, project and state
+    /// Show everything about a task: its link, deadline, project, state and plan
     Show {
         /// The number at the start of a row, such as 3
         #[arg(value_name = "TASK")]
@@ -573,10 +573,18 @@ fn run(mut cli: Cli) -> Result<()> {
         Command::Triage { .. } => walk(&mut app, &mut Terminal, &mut out, project, style)?,
         Command::Show { item_ref } => {
             let entry = app.show(&item_ref)?;
+            let plans = app.plans(&entry.item)?;
             if cli.json {
-                writeln!(out, "{}", json!(entry))?;
+                let mut entry = json!(entry);
+                if let (Value::Object(entry), Value::Object(plans)) = (&mut entry, json!(plans)) {
+                    entry.extend(plans);
+                }
+                writeln!(out, "{entry}")?;
             } else {
                 print::details(&mut out, &entry, style)?;
+                if let Some(plans) = plans {
+                    print::plans(&mut out, &entry.item, &plans, style)?;
+                }
             }
         }
         Command::Copy { item_ref } => {

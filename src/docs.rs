@@ -1,6 +1,7 @@
 //! Finds markdown plans in the source folders, and works out which known doc each one is.
 //! Donna calls a plan a doc, because `donna plan` plans the day. It never changes the files.
 
+use std::collections::HashMap;
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,8 @@ pub struct Scan {
     /// What could not be read. A doc there may still exist, so it must not close.
     unreadable: Vec<PathBuf>,
     pub warnings: Vec<String>,
+    /// When each plan was last changed.
+    pub modified: HashMap<String, Timestamp>,
 }
 
 /// Reads every source folder. A problem becomes a warning, and the rest is still read.
@@ -184,6 +187,9 @@ impl Scan {
         if !is_plan {
             self.others.extend(path.to_str().map(|path| DocFile { path: path.into(), identity }));
         } else if let Some(path) = self.text(path) {
+            if let Some(time) = modified(&metadata) {
+                self.modified.insert(path.clone(), time);
+            }
             plans.push((DocFile { path, identity }, title));
         }
     }
@@ -219,23 +225,36 @@ impl Scan {
 /// Whether a file is a plan, which is when it has a line with a marker of its source, and its
 /// first heading. Example code does not count.
 fn read_plan(text: &str, source: &Folder) -> (bool, Option<String>) {
-    let (mut is_plan, mut title, mut fence) = (!source.needs_marker(), None, None);
-    for line in text.lines().map(str::trim) {
-        let mark = ["```", "~~~"].into_iter().find(|mark| line.starts_with(mark));
-        match (fence, mark) {
-            (None, Some(_)) => fence = mark,
-            (Some(open), Some(_)) if mark == Some(open) => fence = None,
-            (None, None) => {
-                is_plan |= source.is_marker(line);
-                if title.is_none() {
-                    let heading = line.strip_prefix("# ").map(one_line);
-                    title = heading.filter(|heading| !heading.is_empty());
-                }
-            }
-            _ => {}
+    let (mut is_plan, mut title) = (!source.needs_marker(), None);
+    for line in plain_lines(text) {
+        is_plan |= source.status(line).is_some();
+        if title.is_none() {
+            let heading = line.strip_prefix("# ").map(one_line);
+            title = heading.filter(|heading| !heading.is_empty());
         }
     }
     (is_plan, title)
+}
+
+/// The lines of a markdown text that are not example code, with no spaces around them.
+pub fn plain_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut fence = None;
+    text.lines().map(str::trim).filter(move |line| {
+        let mark = ["```", "~~~"].into_iter().find(|mark| line.starts_with(mark));
+        match (fence, mark) {
+            (None, None) => return true,
+            (None, Some(_)) => fence = mark,
+            (Some(open), Some(mark)) if mark == open => fence = None,
+            _ => {}
+        }
+        false
+    })
+}
+
+/// In whole seconds, as every other time that is saved.
+fn modified(metadata: &Metadata) -> Option<Timestamp> {
+    let since = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Timestamp::from_second(since.as_secs().try_into().ok()?).ok()
 }
 
 fn name(path: &Path) -> String {
