@@ -18,5 +18,6 @@ pub mod steps;
 pub mod store;
 pub mod style;
 pub mod terminal;
+pub mod trash;
 pub mod triage;
 pub mod walk;

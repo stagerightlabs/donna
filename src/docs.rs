@@ -6,7 +6,7 @@ use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
+use jiff::{Timestamp, ToSpan};
 
 use crate::app::one_line;
 use crate::item::Project;
@@ -289,8 +289,10 @@ pub fn update(known: &[Doc], scan: &Scan, now: Timestamp) -> (Vec<Doc>, Vec<(Str
         if let Some(place) = matches.iter().position(|m| *m == Some(i)) {
             let place = &scan.places[place];
             add_moves(&mut moves, &doc.place, place);
+            let is_back = doc.gone_at.is_some() && doc.done_at == doc.gone_at;
+            let has_more = has_new_plan(&doc.place, place);
             doc.place = place.clone();
-            if doc.gone_at.is_some() && doc.done_at == doc.gone_at {
+            if is_back || has_more {
                 doc.done_at = None;
             }
             doc.gone_at = None;
@@ -298,7 +300,10 @@ pub fn update(known: &[Doc], scan: &Scan, now: Timestamp) -> (Vec<Doc>, Vec<(Str
         } else if is_in_source(&doc.place.path) && !scan.may_exist(&doc.place.path) {
             doc.is_listed = false;
             if doc.gone_at.is_none() && !scan.has_other(&doc.place) {
-                doc.gone_at = Some(now);
+                // `done --trash` can finish it in the same second, and the same time would say that
+                // the files did.
+                let is_equal = doc.done_at == Some(now);
+                doc.gone_at = Some(if is_equal { now + 1.second() } else { now });
                 doc.done_at = doc.done_at.or(Some(now));
             }
         }
@@ -395,6 +400,24 @@ fn find_matches(known: &[Doc], places: &[Place]) -> Vec<Option<usize>> {
         }
     }
     matches
+}
+
+/// Whether somebody added a plan to a folder, which is new work, also after the doc was finished.
+fn has_new_plan(old: &Place, new: &Place) -> bool {
+    // The folder itself can have a new name.
+    let inside = |place: &Place, file: &DocFile| {
+        Path::new(&file.path).strip_prefix(&place.path).map(Path::to_owned).ok()
+    };
+    let is_known = |file: &DocFile| {
+        old.files.iter().any(|known| {
+            inside(old, known) == inside(new, file)
+                || (known.identity.is_some() && known.identity == file.identity)
+        })
+    };
+    // With no identity, a renamed file looks new. After an import, no file is known yet.
+    let is_clear = |file: &DocFile| file.identity.is_some() || new.files.len() > old.files.len();
+    let is_new = |file: &DocFile| !is_known(file) && is_clear(file);
+    new.folder.is_some() && !old.files.is_empty() && new.files.iter().any(is_new)
 }
 
 fn add_moves(moves: &mut Vec<(String, String)>, old: &Place, new: &Place) {
@@ -602,15 +625,46 @@ mod tests {
         home.scan();
         home.is_listed(&[(1, "a.md"), (2, "b.md")]);
 
-        // When `done` finished it, it stays done, and a new file with its name is new.
-        home.docs[0].done_at = Timestamp::from_second(1000).ok();
+        // When `done` finished it, it stays done, also when its files went in the same second.
+        home.docs[0].done_at = Timestamp::from_second(home.now + 1).ok();
+        fs::rename(home.root.join("a.md"), &trash).unwrap();
+        home.scan();
+        fs::rename(&trash, home.root.join("a.md")).unwrap();
         home.scan();
         home.is_listed(&[(2, "b.md")]);
+        // Then a new file with its name is new.
         fs::remove_file(home.root.join("a.md")).unwrap();
         home.scan();
         home.write("a.md");
         home.scan();
         home.is_listed(&[(2, "b.md"), (3, "a.md")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_plan_in_a_folder_opens_a_finished_doc() {
+        let mut home = Home::new(&["a/one.md", "a/two.md", "b.md"]);
+        for doc in &mut home.docs {
+            doc.done_at = Timestamp::from_second(1000).ok();
+        }
+        // None of these is a new plan.
+        fs::write(home.root.join("a/notes.md"), "# Notes\n").unwrap();
+        home.rename("a/one.md", "a/1.md");
+        home.rename("a", "z");
+        home.write("tmp.txt");
+        home.rename("tmp.txt", "z/two.md");
+        fs::write(home.root.join("b.md"), format!("{PLAN}More.\n")).unwrap();
+        home.scan();
+        home.is_listed(&[]);
+        let files = home.docs[0].place.files.clone();
+        home.docs[0].place.files.clear();
+        home.scan();
+        home.is_listed(&[]);
+        assert_eq!(home.docs[0].place.files, files);
+
+        home.write("z/three.md");
+        home.scan();
+        home.is_listed(&[(1, "z")]);
     }
 
     #[test]

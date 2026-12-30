@@ -330,6 +330,9 @@ enum Command {
         /// Task numbers, such as 3 5 8, or - to read them from a pipe
         #[arg(value_name = "TASK", required = true)]
         tasks: Vec<Target>,
+        /// Move its plan to the trash too: the file, or the folder with everything in it
+        #[arg(long)]
+        trash: bool,
     },
     /// Bring back a finished task, such as one marked done by mistake
     Reopen {
@@ -640,9 +643,16 @@ fn run(mut cli: Cli) -> Result<()> {
             let entries = targets.change(|refs| app.each(refs, App::start))?;
             write_results(&mut out, text, "Started", &targets, &entries)?;
         }
-        Command::Done { tasks } => {
+        Command::Done { tasks, trash } => {
+            if trash && !matches!(tasks[..], [Target::Task(_)]) {
+                let message = "--trash moves files, so it works on one task that you type";
+                Cli::command().error(ErrorKind::ArgumentConflict, message).exit();
+            }
             let targets = Targets::read(tasks)?;
-            let finished = targets.change(|refs| app.done(refs))?;
+            let finished = targets.change(|refs| match refs {
+                [item_ref] if trash => app.trash(item_ref),
+                refs => app.done(refs),
+            })?;
             match text {
                 Some(style) => print::finished(&mut out, &finished, 0, style)?,
                 None => writeln!(out, "{}", targets.json(json!(finished)))?,

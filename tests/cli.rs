@@ -112,6 +112,8 @@ fn exit_codes_separate_failure_from_bad_usage() {
         &["done", "1", "-"],
         &["done", "-", "-"],
         &["done", "1", "nope"],
+        &["done", "1", "2", "--trash"],
+        &["done", "-", "--trash"],
         &["delete", "-"],
         &["today", "1", "2", "-p", "home"],
         &["-p", "home", "today", "-"],
@@ -1599,4 +1601,115 @@ fn an_edit_of_a_plan_counts_as_work() {
     assert_eq!(donna.json(&["show", "doc:1"])["group"], "stale");
     age(2);
     assert_eq!(donna.json(&["show", "doc:1"])["group"], "soon");
+}
+
+#[test]
+fn a_finished_plan_stays_done_until_there_is_a_new_one() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("plans/shed")).unwrap();
+    let steps = "# Shed\n## Step 1\n**Status**: Done.\n## Step 2\n**Status**: Not started.\n\
+                 ## Step 3\n**Status**: Blocked by Step 2.\n";
+    std::fs::write(home.join("plans/shed/one.md"), steps).unwrap();
+    donna.json(&["source", "add", "folder", "plans"]);
+    donna.json(&["add", "Paint the shed", "--link", "plans/shed"]);
+    let text = donna.text(&["done", "1"], 0).0;
+    assert_eq!(text.lines().nth(1), Some("2 steps in the doc are still open"), "{text}");
+    assert!(!donna.text(&["done", "1"], 0).0.contains("still open"));
+    assert!(home.join("plans/shed/one.md").exists());
+    assert!(!donna.text(&["list", "--all"], 0).0.contains("Paint the shed"));
+
+    std::fs::write(home.join("plans/shed/two.md"), "# Roof\n**Status**: Not started.\n").unwrap();
+    let item = donna.json(&["show", "1"]);
+    assert_eq!((&item["ref"], &item["group"]), (&"doc:1".into(), &"new".into()));
+    assert_eq!(donna.json(&["done", "doc:1"])["open_steps"], 3);
+}
+
+/// Runs a command with a fake program for the trash, which moves files to the folder `trash`.
+#[cfg(target_os = "linux")]
+fn with_trash(donna: &Donna, script: &str, args: &[&str], code: i32) -> (String, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let program = bin.path().join("gio");
+    std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output =
+        donna.command(args).env("PATH", bin.path()).assert().code(code).get_output().clone();
+    (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn done_can_move_a_plan_to_the_trash() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("plans/eng-28-shed/notes")).unwrap();
+    std::fs::create_dir(home.join("trash")).unwrap();
+    let plan = "# Shed\n**Status**: Not started.\n";
+    for file in ["eng-28-shed/one.md", "kite.md", "pond.md"] {
+        std::fs::write(home.join("plans").join(file), plan).unwrap();
+    }
+    std::fs::write(home.join("plans/eng-28-shed/notes/colors.txt"), "Blue").unwrap();
+    std::fs::write(home.join("code.rs"), "// TODO").unwrap();
+    donna.json(&["source", "add", "folder", "plans"]);
+    donna.json(&["add", "Paint the shed", "--link", "ENG-28"]);
+    donna.json(&["add", "Fix it", "--link", "code.rs"]);
+    donna.json(&["wait", "2", "1"]);
+    let works = format!("[ \"$1\" = trash ] && /bin/mv \"$2\" '{}'", home.join("trash").display());
+
+    // Nothing changes when the trash fails, or when the program only says that it worked.
+    for (script, expected) in [
+        ("echo 'no space' >&2; exit 1", "gio could not move"),
+        ("exit 0", "is still there"),
+        ("echo 'no space' >&2; exit 1", "no space"),
+    ] {
+        let error = with_trash(&donna, script, &["done", "1", "--trash"], 1).1;
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(donna.json(&["show", "1"])["done_at"], Value::Null);
+    }
+    let error = with_trash(&donna, &works, &["done", "2", "--trash"], 1).1;
+    assert!(error.contains("has no plan in a source folder") && home.join("code.rs").exists());
+    assert_eq!(donna.json(&["show", "2"])["done_at"], Value::Null);
+
+    // The whole folder goes, with its notes.
+    let text = with_trash(&donna, &works, &["done", "eng-28", "--trash"], 0).0;
+    for expected in [
+        "Done doc:1  Paint the shed",
+        "1 step in the doc is still open\n",
+        "Moved to the trash: ",
+        "/eng-28-shed/notes/colors.txt\n",
+        "/eng-28-shed/one.md\n",
+        "Ready 2  Fix it",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(home.join("trash/eng-28-shed/notes/colors.txt").exists());
+    assert!(!home.join("plans/eng-28-shed").exists() && home.join("plans/kite.md").exists());
+    let error = donna.text(&["reopen", "1"], 1).1;
+    assert!(error.contains("for example from the trash"), "{error}");
+    let error = with_trash(&donna, &works, &["done", "1", "--trash"], 1).1;
+    assert!(error.contains("are gone already"), "{error}");
+    std::fs::rename(home.join("trash/eng-28-shed"), home.join("plans/eng-28-shed")).unwrap();
+    assert!(donna.json(&["show", "1"])["done_at"].is_string());
+    donna.json(&["reopen", "1"]);
+
+    // A new file with the name of finished work is not the old one.
+    donna.json(&["done", "doc:2"]);
+    std::fs::remove_file(home.join("plans/kite.md")).unwrap();
+    donna.json(&["list"]);
+    std::fs::write(home.join("plans/kite.md"), plan).unwrap();
+    let error = with_trash(&donna, &works, &["done", "doc:2", "--trash"], 1).1;
+    assert!(error.contains("are gone already") && home.join("plans/kite.md").exists(), "{error}");
+
+    // One that is done already can still go, but not after its folder left the list.
+    donna.json(&["done", "doc:3"]);
+    let args = ["done", "doc:3", "--trash", "--json"];
+    donna.json(&["source", "remove", "plans"]);
+    let error = with_trash(&donna, &works, &args, 1).1;
+    assert!(error.contains("is not in a source folder now"), "{error}");
+    donna.json(&["source", "add", "folder", "plans"]);
+    let done: Value = serde_json::from_str(&with_trash(&donna, &works, &args, 0).0).unwrap();
+    let pond = home.join("plans/pond.md");
+    assert_eq!((&done["trashed"], &done["ref"]), (&serde_json::json!([pond]), &"doc:3".into()));
+    assert!(!pond.exists());
 }

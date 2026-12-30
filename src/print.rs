@@ -55,9 +55,17 @@ pub fn finished(
     indent: usize,
     style: Style,
 ) -> io::Result<()> {
-    for Outcome { entry, changed } in &done.items {
+    for Outcome { entry, changed, open_steps } in &done.items {
         write!(out, "{:indent$}", "")?;
         result(out, if *changed { "Done" } else { "Already done" }, entry, style)?;
+        match open_steps.filter(|_| *changed) {
+            None | Some(0) => {}
+            Some(1) => writeln!(out, "{:indent$}1 step in the doc is still open", "")?,
+            Some(count) => writeln!(out, "{:indent$}{count} steps in the doc are still open", "")?,
+        }
+    }
+    for path in done.trashed.iter().flatten() {
+        writeln!(out, "{:indent$}Moved to the trash: {}", "", from_home(path.clone()))?;
     }
     for entry in &done.released {
         write!(out, "{:indent$}", "")?;
@@ -68,7 +76,7 @@ pub fn finished(
 
 /// Says what `reopen` did, and then has a line for each item that waits again.
 pub fn reopened(out: &mut impl Write, reopened: &Reopened, style: Style) -> io::Result<()> {
-    for Outcome { entry, changed } in &reopened.items {
+    for Outcome { entry, changed, .. } in &reopened.items {
         result(out, if *changed { "Reopened" } else { "Already open" }, entry, style)?;
     }
     for entry in &reopened.held {

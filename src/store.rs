@@ -392,7 +392,10 @@ impl Store {
             let gone: Option<String> = tx.query_row(gone, [id], |row| row.get(0)).optional()?;
             if let Some(path) = gone {
                 let path = from_home(path);
-                bail!("the files of {item_ref} are gone. To bring it back, restore {path}");
+                bail!(
+                    "the files of {item_ref} are gone. To bring it back, restore {path}, \
+                     for example from the trash"
+                );
             }
         }
         let changed = tx.execute(

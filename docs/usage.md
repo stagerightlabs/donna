@@ -280,7 +280,7 @@ donna source list                  # the folders on the list
 donna source remove plans          # by its name, or its path
 ```
 
-The list starts empty. Each plan in these folders becomes an item in your lists. Donna calls it a doc, with a number such as `doc:7`. **Donna only reads the files, and never changes them.**
+The list starts empty. Each plan in these folders becomes an item in your lists. Donna calls it a doc, with a number such as `doc:7`. **Donna only reads the files, and never changes them.** It moves them only when you ask, with [`donna done --trash`](#finish-a-plan).
 
 - **A plan is a markdown file with a status line,** which starts with `**Status**:` or `**Status:**`. Donna skips any other file, such as a note. [You can choose other text](#choose-what-marks-a-plan).
 - **A file directly in the folder is one doc.** A folder inside it is also one doc, with every plan in it. Hidden folders and symlinks are skipped.
@@ -319,6 +319,21 @@ donna add "Paint the shed" --link ENG-28             # or a row ID in its name, 
 - **The next step is the first one that is not done or blocked,** in the first plan that has steps left. When all of those are blocked, Donna says so, and does not go on to the next plan.
 - **Several plans in one folder need a number in their file names,** so that their order is clear. That is `pr2` or `pr-2`, or a number right after the name of the source folder, such as `garden-3-pond.md` in `garden`. Without one kind of number in every name, there is no next step.
 - **An edit of a plan counts as work on it,** so the doc is not stale.
+
+### Finish a plan
+
+```bash
+donna done doc:7            # leaves the files where they are
+donna done doc:7 --trash    # and moves them to the trash
+```
+
+- **Donna counts the steps that are still open,** but finishes the plan anyway.
+- **A finished plan stays done** while its files are there. When you add a new plan to its folder, it is open again.
+- **`--trash` moves the file of the plan, or its whole folder with every note in it,** and prints each file. It uses the trash of your desktop, so you can restore them. When that fails, nothing changes.
+- **`--trash` takes one plan at a time,** or a task that links to one. It refuses any other task, because a link can name any file. In triage, `d` never moves a file.
+- **`donna reopen` does not bring files back.** Restore them from the trash first.
+
+On Linux, `--trash` needs `gio`, which most desktops have, or `trash-put` from the package `trash-cli`. On macOS, it needs the command `trash`, which is in macOS 15.
 
 ### Change the list of folders
 
@@ -381,7 +396,7 @@ donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'
 
 With one number, a command that changes a task prints that task. With several, or with `-`, it prints them in `items`, even when a pipe has only one. `donna add -` does the same.
 
-`donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`. `donna reopen --json` has the tasks that wait on it again in `held`.
+`donna done --json` and `donna delete --json` print the task, and the tasks that it released in `released`. For a plan, `done` adds the number of steps left in `open_steps`, and with `--trash`, the files in `trashed`. `donna reopen --json` has the tasks that wait on it again in `held`.
 
 | Exit code | Means |
 | --- | --- |
