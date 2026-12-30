@@ -9,6 +9,7 @@ use jiff::Timestamp;
 
 use crate::app::one_line;
 use crate::paths::from_home;
+use crate::print::is_row_id;
 use crate::sources::Folder;
 
 /// A markdown file, such as a plan of a doc.
@@ -26,6 +27,35 @@ pub struct Place {
     /// The identity of the folder. A loose file has its own in `files`.
     pub folder: Option<String>,
     pub files: Vec<DocFile>,
+}
+
+impl Place {
+    /// The row IDs in the names of the folder and the files: `eng-28-kite.md` has `ENG-28`.
+    pub fn row_ids(&self) -> Vec<String> {
+        // The folders above it say nothing about this one.
+        let above = Path::new(&self.path).parent().unwrap_or(Path::new("/"));
+        let paths = std::iter::once(&self.path).chain(self.files.iter().map(|file| &file.path));
+        let mut found = Vec::new();
+        for path in paths {
+            let names = Path::new(path).strip_prefix(above).unwrap_or(Path::new(path));
+            let names = names.to_string_lossy().to_ascii_uppercase();
+            for word in names.split(|c: char| !c.is_alphanumeric() && c != '-') {
+                let parts: Vec<_> = word.split('-').collect();
+                let rows = parts.windows(2).map(|pair| pair.join("-"));
+                found.extend(rows.filter(|row| is_row_id(row)));
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    /// Whether the link of a task names the folder, one of the plans, or a row ID.
+    fn is_named_by(&self, link: &str) -> bool {
+        link == self.path
+            || self.files.iter().any(|file| file.path == link)
+            || self.row_ids().contains(&link.to_ascii_uppercase())
+    }
 }
 
 /// A doc as the database has it.
@@ -258,6 +288,45 @@ pub fn update(known: &[Doc], scan: &Scan, now: Timestamp) -> (Vec<Doc>, Vec<(Str
         is_listed: true,
     }));
     (docs, moves)
+}
+
+/// A task that has a link, or that is attached to a doc.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkedTask {
+    pub id: i64,
+    pub link: String,
+    /// The doc that it is attached to now.
+    pub doc: Option<i64>,
+    /// Finished on its own. An attached task is finished with its doc.
+    pub is_done: bool,
+}
+
+/// The index of the doc that each task belongs to. `docs` are the known docs after a scan.
+/// Nothing is guessed: two tasks for one doc, or two docs for one task, stay apart.
+pub fn attach(known: &[Doc], docs: &[Doc], tasks: &[LinkedTask]) -> Vec<Option<usize>> {
+    let is_done = |docs: &[Doc], i: usize| docs.get(i).is_some_and(|doc| doc.done_at.is_some());
+    let current: Vec<_> = tasks
+        .iter()
+        .map(|task| docs.iter().position(|doc| doc.id.is_some() && doc.id == task.doc))
+        .map(|current| current.filter(|i| is_done(docs, *i)))
+        .collect();
+    let named = |(task, current): (&LinkedTask, &Option<usize>)| {
+        // Work that was finished before stays together.
+        if task.is_done || current.is_some_and(|i| is_done(known, i)) {
+            return None;
+        }
+        let is_named = |doc: &Doc| doc.is_listed && doc.place.is_named_by(&task.link);
+        let mut found = (0..docs.len()).filter(|i| is_named(&docs[*i]));
+        found.next().filter(|_| found.next().is_none())
+    };
+    let named: Vec<_> = tasks.iter().zip(&current).map(named).collect();
+    let is_only = |doc: &usize| named.iter().filter(|other| **other == Some(*doc)).count() == 1;
+    // When the files are gone and no other doc is for the task, the task is finished with them.
+    let wanted = named.iter().zip(current).map(|(named, current)| match named {
+        Some(_) => named.filter(is_only),
+        None => current,
+    });
+    wanted.collect()
 }
 
 type Rule<'a> = dyn Fn(&Doc, &Place) -> bool + 'a;
@@ -598,6 +667,52 @@ mod tests {
         home.scan();
         home.is_listed(&[(1, "a")]);
         assert_eq!(home.docs[0].place.files.len(), 1);
+    }
+
+    #[test]
+    fn row_ids_come_from_the_names() {
+        let rows = |path: &str, files: &[&str]| {
+            let files = files.iter().map(|path| DocFile { path: (*path).into(), identity: None });
+            let (title, folder) = (String::new(), None);
+            Place { path: path.into(), title, folder, files: files.collect() }.row_ids()
+        };
+        assert_eq!(rows("/p/abc-1/eng-28-kite.md", &["/p/abc-1/eng-28-kite.md"]), ["ENG-28"]);
+        assert_eq!(rows("/p/kite", &["/p/kite/a/ENG-281.md", "/p/kite/b.md"]), ["ENG-281"]);
+        assert_eq!(rows("/p/kite-3-eng-277-pr2", &[]), ["ENG-277", "KITE-3"]);
+        assert!(rows("/p/2026-12-29-kite_12.md", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_task_belongs_to_the_only_doc_it_names() {
+        let home = Home::new(&[
+            "eng-1-a/one.md",
+            "eng-1-a/two.md",
+            "eng-2.md",
+            "eng-3/a.md",
+            "eng-3-b.md",
+        ]);
+        let path = |file: &str| home.root.join(file).to_str().unwrap().to_owned();
+        let docs = &home.docs;
+        let index = |name: &str| docs.iter().position(|doc| doc.place.path.ends_with(name));
+        let attach = |links: &[&str]| {
+            let task = |(link, id): (&&str, i64)| LinkedTask {
+                id,
+                link: (*link).into(),
+                doc: None,
+                is_done: false,
+            };
+            let tasks: Vec<_> = links.iter().zip(1..).map(task).collect();
+            attach(docs, docs, &tasks)
+        };
+        let folder = index("eng-1-a");
+        for link in ["ENG-1", "eng-1", &path("eng-1-a"), &path("eng-1-a/two.md")] {
+            assert_eq!(attach(&[link]), [folder], "{link}");
+        }
+        for link in ["ENG-3", "ENG-11", "", &path("eng-1-a/notes.txt"), &path("")] {
+            assert_eq!(attach(&[link]), [None], "{link}");
+        }
+        let files = [&path("eng-3/a.md")[..], "ENG-2", "ENG-1", "eng-1"];
+        assert_eq!(attach(&files), [index("eng-3"), index("eng-2.md"), None, None]);
     }
 
     #[test]

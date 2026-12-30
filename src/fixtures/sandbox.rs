@@ -39,6 +39,7 @@ pub fn write(dir: &Path, seed: u64, count: usize, now: &ZonedDateTime) -> Result
             _ => {}
         }
     }
+    let hedge = dir.join("plans/garden-2-hedge.md");
     let plan = dir.join("kite.md");
     fs::write(&plan, PLAN)?;
 
@@ -47,10 +48,12 @@ pub fn write(dir: &Path, seed: u64, count: usize, now: &ZonedDateTime) -> Result
     let items = tasks(seed, count, now);
     let mut store = Store::open(&paths.database)?;
     for item in &items {
-        // One link of each kind: a file, a row ID and a URL.
+        // One link of each kind: a file, a row ID and a URL. The row ID and the last path are of
+        // plans, so those tasks are attached to a doc.
         let link = match item.item_ref {
             ItemRef::Task(1) => plan.to_str(),
             ItemRef::Task(3) => Some("DEMO-12"),
+            ItemRef::Task(5) => hedge.to_str(),
             ItemRef::Task(8) => Some("https://example.test/taps/how-to-fix-a-dripping-tap"),
             _ => None,
         };

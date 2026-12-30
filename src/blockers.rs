@@ -8,8 +8,12 @@ use crate::print::is_row_id;
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskState {
     pub item_ref: ItemRef,
-    /// Always `None` for a doc.
+    /// The task that is attached to a doc. A wait can name either.
+    pub task: Option<ItemRef>,
+    /// The link of the task. `None` for a doc with no task.
     pub link: Option<String>,
+    /// The row IDs in the names of a doc's files.
+    pub rows: Vec<String>,
     pub waiting_on: Option<String>,
     pub is_done: bool,
 }
@@ -24,17 +28,30 @@ pub enum Release {
 /// Every task and doc, the finished ones too.
 pub struct Blockers(Vec<TaskState>);
 
+impl TaskState {
+    pub fn has_row(&self, row_id: &str) -> bool {
+        self.link.as_deref() == Some(row_id) || self.rows.iter().any(|row| row == row_id)
+    }
+}
+
 impl Blockers {
     pub fn new(tasks: Vec<TaskState>) -> Self {
         Self(tasks)
     }
 
     pub fn get(&self, item_ref: &ItemRef) -> Option<&TaskState> {
-        self.0.iter().find(|task| task.item_ref == *item_ref)
+        self.0
+            .iter()
+            .find(|task| task.item_ref == *item_ref || task.task.as_ref() == Some(item_ref))
     }
 
-    /// The task that `text` names: a ref such as `task:3`, or the row ID that the task links
-    /// to. Returns `None` for a person or event, and for a row ID that several open tasks have.
+    /// Every item that a row ID can mean.
+    pub fn with_row(&self, row_id: &str) -> impl Iterator<Item = &TaskState> {
+        self.0.iter().filter(move |task| task.has_row(row_id))
+    }
+
+    /// The item that `text` names: a ref such as `task:3`, or a row ID that the task links to or
+    /// that is in the name of the doc. Returns `None` for a person or event, and for a row ID that several open tasks have.
     pub fn find(&self, waiting: &ItemRef, text: &str) -> Option<&TaskState> {
         if let Some(blocker) = saved_ref(text) {
             return self.get(&blocker).filter(|task| task.item_ref != *waiting);
@@ -42,8 +59,7 @@ impl Blockers {
         if !is_row_id(text) {
             return None;
         }
-        let linked =
-            |task: &&TaskState| task.link.as_deref() == Some(text) && task.item_ref != *waiting;
+        let linked = |task: &&TaskState| task.has_row(text) && task.item_ref != *waiting;
         let mut open = self.0.iter().filter(linked).filter(|task| !task.is_done);
         match (open.next(), open.next()) {
             (Some(task), None) => Some(task),
@@ -53,10 +69,10 @@ impl Blockers {
         }
     }
 
-    /// The row ID that `text` means, when a task links to it. Capital letters don't matter.
+    /// The row ID that `text` means, when an item has it. Capital letters don't matter.
     pub fn row_id(&self, text: &str) -> Option<String> {
         let row_id = text.to_uppercase();
-        let is_linked = self.0.iter().any(|task| task.link.as_deref() == Some(&row_id));
+        let is_linked = self.0.iter().any(|task| task.has_row(&row_id));
         (is_row_id(&row_id) && is_linked).then_some(row_id)
     }
 
@@ -66,9 +82,10 @@ impl Blockers {
         if self.find(&item.item_ref, row_id).is_some() {
             return None;
         }
-        let is_linked = self.0.iter().any(|task| {
-            !task.is_done && task.item_ref != item.item_ref && task.link.as_deref() == Some(row_id)
-        });
+        let is_linked = self
+            .0
+            .iter()
+            .any(|task| !task.is_done && task.item_ref != item.item_ref && task.has_row(row_id));
         Some(if is_linked {
             let id = item.item_ref.short();
             format!(
@@ -120,7 +137,9 @@ mod tests {
     fn task(id: i64, link: Option<&str>, waiting_on: Option<&str>, is_done: bool) -> TaskState {
         TaskState {
             item_ref: ItemRef::Task(id),
+            task: None,
             link: link.map(Into::into),
+            rows: Vec::new(),
             waiting_on: waiting_on.map(Into::into),
             is_done,
         }

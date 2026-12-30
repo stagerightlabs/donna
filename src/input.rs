@@ -52,6 +52,7 @@ mod tests {
         assert_eq!(ids("8\ntask:9\r\n  10  \n11."), ["8", "9", "10", "11"]);
         assert_eq!(ids("3\n1\ntask:3\n  1.  Again"), ["3", "1"]);
         assert_eq!(ids("  doc:3.  P1  A plan\n      3.  Buy milk\ndoc:4"), ["doc:3", "3", "doc:4"]);
+        assert_eq!(ids("eng-245\n  1.  Paint  ENG-1"), ["ENG-245", "1"]);
     }
 
     #[test]
@@ -79,7 +80,7 @@ mod tests {
             "-3.",
             "task:8.",
             "8.5 litres",
-            "ENG-245",
+            "ENG-245 is late",
             "[ref] 8.",
             "{\"items\":[]}",
         ] {

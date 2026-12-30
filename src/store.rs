@@ -15,8 +15,8 @@ use rusqlite::{
 
 use crate::backup::{AttentionRecord, Backup, DocRecord, Records, TaskRecord};
 use crate::blockers::{Blockers, TaskState, saved_ref};
-use crate::docs::{self, Doc, DocFile, Scan};
-use crate::item::{Attention, Item, ItemRef, Progress, Project, Urgency};
+use crate::docs::{self, Doc, DocFile, LinkedTask, Scan};
+use crate::item::{AttachedTask, Attention, Item, ItemRef, Progress, Project, Urgency};
 use crate::paths::from_home;
 
 /// Migration N takes the database from version N to N + 1. Only add to the end.
@@ -93,14 +93,23 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (doc, path)
     ) STRICT;
 ",
+    // An attached task is the same item as its doc, and the doc has the attention record.
+    "
+    ALTER TABLE tasks ADD COLUMN doc INTEGER REFERENCES docs (id);
+    CREATE UNIQUE INDEX tasks_doc ON tasks (doc);
+",
 ];
 
-/// Tasks and docs in one shape.
+/// Tasks and docs in one shape. A task that is attached to a doc is not an item of its own.
 const ITEMS: &str = "
-    (SELECT 'task:' || id AS ref, 0 AS kind, id, title, link, created_at, done_at, in_progress
-     FROM tasks
+    (SELECT 'task:' || id AS ref, 0 AS kind, id, title, link, created_at, done_at, in_progress,
+            NULL AS task, NULL AS task_link
+     FROM tasks WHERE doc IS NULL
      UNION ALL
-     SELECT 'doc:' || id, 1, id, title, path, created_at, done_at, in_progress FROM docs)";
+     SELECT 'doc:' || d.id, 1, d.id, coalesce(t.title, d.title), d.path,
+            coalesce(min(t.created_at, d.created_at), d.created_at), d.done_at, d.in_progress,
+            'task:' || t.id, t.link
+     FROM docs d LEFT JOIN tasks t ON t.doc = d.id)";
 
 /// A doc has no position while its folder is not a source, or its file is not a plan. It is hidden
 /// until that changes back.
@@ -110,16 +119,48 @@ fn select_items(rest: &str) -> String {
     format!(
         "SELECT i.ref, i.title, i.link, i.created_at, i.done_at, i.in_progress,
                 a.due, a.planned_for, a.attention_at, a.urgency, a.waiting_on, a.project,
-                a.last_touched, a.position
+                a.last_touched, a.position, i.task, i.task_link
          FROM {ITEMS} i JOIN attention a ON a.ref = i.ref {rest}"
     )
 }
 
-/// The table that has the item, and its number there.
+/// The table that has the item, and its number there. Expects a ref from `resolve`.
 fn table(item_ref: &ItemRef) -> (&'static str, i64) {
     match item_ref {
         ItemRef::Task(id) => ("tasks", *id),
         ItemRef::Doc(id) => ("docs", *id),
+        ItemRef::Row(row_id) => unreachable!("{row_id} was not resolved"),
+    }
+}
+
+/// The ref of the item that a ref leads to: the doc for a task that is attached to one, and the
+/// only item that has a row ID.
+fn resolve(conn: &Connection, item_ref: &ItemRef) -> Result<ItemRef> {
+    let row_id = match item_ref {
+        ItemRef::Doc(_) => return Ok(item_ref.clone()),
+        ItemRef::Task(id) => {
+            let doc = "SELECT doc FROM tasks WHERE id = ?1 AND doc IS NOT NULL";
+            let doc = conn.query_row(doc, [id], |row| row.get(0)).optional()?;
+            return Ok(doc.map_or_else(|| item_ref.clone(), ItemRef::Doc));
+        }
+        ItemRef::Row(row_id) => row_id,
+    };
+    let mut found = Vec::new();
+    for state in find_blockers(conn)?.with_row(row_id) {
+        found.extend(find_item(conn, &state.item_ref)?);
+    }
+    // The work can have been done before under the same row.
+    if found.iter().any(|item| item.done_at.is_none()) {
+        found.retain(|item| item.done_at.is_none());
+    }
+    match found.as_slice() {
+        [] => bail!("no task links to {row_id}, and no doc has it in its name"),
+        [item] => Ok(item.item_ref.clone()),
+        items => {
+            let items =
+                items.iter().map(|item| format!("\n  {}  {}", item.item_ref.short(), item.title));
+            bail!("{row_id} can mean several items. Use one of these:{}", items.collect::<String>())
+        }
     }
 }
 
@@ -230,6 +271,9 @@ impl Store {
         let item_ref = ItemRef::Task(tx.last_insert_rowid());
         let attention = Attention { position: Some(bottom(&tx)?), ..attention.clone() };
         save_attention(&tx, &item_ref, &attention)?;
+        if link.is_some() {
+            attach_tasks(&tx, created_at)?;
+        }
         tx.commit()?;
         self.item(&item_ref)?.context("the new task is missing")
     }
@@ -266,13 +310,14 @@ impl Store {
         Ok(())
     }
 
-    /// Returns `None` for a doc that is hidden, too.
+    /// Returns `None` for a doc that is hidden, too. The ref of an attached task leads to its doc.
     pub fn item(&self, item_ref: &ItemRef) -> Result<Option<Item>> {
-        find_item(&self.conn, item_ref)
+        find_item(&self.conn, &resolve(&self.conn, item_ref)?)
     }
 
     /// Lets `change` edit an item's title, link, progress and attention record, inside one
-    /// write lock. The title and link of a doc come from its file, so they are not saved here.
+    /// write lock. The title and link of a doc come from its file, so they are not saved here. Those
+    /// of its task are.
     /// Nothing is saved when it fails. Returns `None` when the item does not exist.
     pub fn update_item(
         &mut self,
@@ -280,30 +325,43 @@ impl Store {
         change: impl FnOnce(&mut Item) -> Result<()>,
     ) -> Result<Option<Item>> {
         let tx = Write::begin(&mut self.conn)?;
-        let Some(mut item) = find_item(&tx, item_ref)? else {
+        let main_ref = resolve(&tx, item_ref)?;
+        let Some(mut item) = find_item(&tx, &main_ref)? else {
             return Ok(None);
         };
+        let task_link = |item: &Item| match &item.task {
+            Some(task) => task.link.clone(),
+            None => item.link.clone(),
+        };
+        let old_link = task_link(&item);
         change(&mut item)?;
-        let (table, id) = table(item_ref);
+        let new_link = task_link(&item);
+        let (table, id) = table(&main_ref);
         tx.execute(
             &format!("UPDATE {table} SET in_progress = ?2 WHERE id = ?1"),
             params![id, item.progress == Progress::InProgress],
         )?;
-        if let ItemRef::Task(id) = item_ref {
+        if let ItemRef::Task(id) = item.task.as_ref().map_or(&main_ref, |task| &task.item_ref) {
             tx.execute(
                 "UPDATE tasks SET title = ?2, link = ?3 WHERE id = ?1",
-                params![id, item.title, item.link],
+                params![id, item.title, new_link],
             )?;
         }
-        save_attention(&tx, item_ref, &item.attention)?;
+        save_attention(&tx, &main_ref, &item.attention)?;
+        if new_link != old_link {
+            attach_tasks(&tx, item.attention.last_touched)?;
+            // The ref can lead to another item now.
+            item = find_item(&tx, &resolve(&tx, item_ref)?)?.context("the item is missing")?;
+        }
         tx.commit()?;
         Ok(Some(item))
     }
 
     /// Returns false when the item does not exist or was already done.
     pub fn finish_item(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
-        let (table, id) = table(item_ref);
         let tx = Write::begin(&mut self.conn)?;
+        let item_ref = &resolve(&tx, item_ref)?;
+        let (table, id) = table(item_ref);
         let changed = tx.execute(
             &format!("UPDATE {table} SET done_at = ?2 WHERE id = ?1 AND done_at IS NULL"),
             params![id, now.to_string()],
@@ -322,8 +380,9 @@ impl Store {
     /// because the next scan would close it again.
     /// Returns false when the item does not exist or is open.
     pub fn reopen_item(&mut self, item_ref: &ItemRef, now: Timestamp) -> Result<bool> {
-        let (table, id) = table(item_ref);
         let tx = Write::begin(&mut self.conn)?;
+        let item_ref = &resolve(&tx, item_ref)?;
+        let (table, id) = table(item_ref);
         if let ItemRef::Doc(id) = item_ref {
             let gone = "SELECT path FROM docs WHERE id = ?1 AND gone_at IS NOT NULL";
             let gone: Option<String> = tx.query_row(gone, [id], |row| row.get(0)).optional()?;
@@ -348,7 +407,7 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Removes a task and its attention record. Returns false when the task does not exist.
+    /// Removes a task and its attention record. A doc that it was attached to stays. Returns false when the task does not exist.
     pub fn delete_task(&mut self, item_ref: &ItemRef) -> Result<bool> {
         let ItemRef::Task(id) = item_ref else { bail!("{item_ref} is not a task") };
         let tx = Write::begin(&mut self.conn)?;
@@ -360,19 +419,7 @@ impl Store {
 
     /// What waits need to know about every task and doc, from the oldest to the newest.
     pub fn blockers(&self) -> Result<Blockers> {
-        let mut query = self.conn.prepare(&format!(
-            "SELECT i.ref, iif(i.kind = 0, i.link, NULL), a.waiting_on, i.done_at IS NOT NULL
-                 FROM {ITEMS} i JOIN attention a ON a.ref = i.ref ORDER BY i.kind, i.id"
-        ))?;
-        let tasks = query.query_map([], |row| {
-            Ok(TaskState {
-                item_ref: parse(row, 0, str::parse)?,
-                link: row.get(1)?,
-                waiting_on: row.get(2)?,
-                is_done: row.get(3)?,
-            })
-        })?;
-        Ok(Blockers::new(tasks.collect::<Result<_, _>>()?))
+        find_blockers(&self.conn)
     }
 
     /// The names of the projects, in order. Finished items count only when `all` is set.
@@ -386,31 +433,24 @@ impl Store {
         Ok(projects)
     }
 
-    /// Saves what a scan found. Most scans change nothing, and then this writes nothing.
+    /// Saves what a scan found, and attaches tasks to docs. Most scans change nothing, and then
+    /// this writes nothing.
     pub fn update_docs(&mut self, scan: &Scan, now: Timestamp) -> Result<()> {
         let known = find_docs(&self.conn)?;
-        if docs::update(&known, scan, now).0 == known {
-            return Ok(());
+        let (docs, _) = docs::update(&known, scan, now);
+        if docs == known {
+            let tasks = find_linked_tasks(&self.conn)?;
+            let wanted = docs::attach(&known, &docs, &tasks);
+            let mut pairs = tasks.iter().zip(wanted);
+            if pairs.all(|(task, doc)| task.doc == doc.and_then(|i| docs[i].id)) {
+                return Ok(());
+            }
         }
         let tx = Write::begin(&mut self.conn)?;
         // Another process can save the same scan first.
         let known = find_docs(&tx)?;
         let (docs, moves) = docs::update(&known, scan, now);
-        for (i, doc) in docs.iter().enumerate().filter(|(i, doc)| known.get(*i) != Some(doc)) {
-            let was_listed = known.get(i).is_some_and(|doc| doc.is_listed);
-            save_doc(&tx, doc, was_listed, now)?;
-        }
-        if !moves.is_empty() {
-            let links = tx
-                .prepare("SELECT id, link FROM tasks WHERE link IS NOT NULL")?
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<Vec<(i64, String)>, _>>()?;
-            for (id, link) in links {
-                if let Some(link) = docs::moved_link(&link, &moves) {
-                    tx.execute("UPDATE tasks SET link = ?2 WHERE id = ?1", params![id, link])?;
-                }
-            }
-        }
+        save_docs(&tx, &known, &docs, &moves, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -420,7 +460,8 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let tasks = tx
             .prepare(
-                "SELECT id, title, link, created_at, done_at, in_progress FROM tasks ORDER BY id",
+                "SELECT id, title, link, created_at, done_at, in_progress, doc
+                 FROM tasks ORDER BY id",
             )?
             .query_map([], |row| {
                 Ok(TaskRecord {
@@ -430,6 +471,7 @@ impl Store {
                     created_at: parse(row, 3, str::parse)?,
                     done_at: parse_optional(row, 4, str::parse)?,
                     in_progress: row.get(5)?,
+                    doc: row.get(6)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -481,20 +523,6 @@ impl Store {
             );
         }
         let Backup { tasks, docs, attention, .. } = backup;
-        for task in tasks {
-            tx.execute(
-                "INSERT INTO tasks (id, title, link, created_at, done_at, in_progress)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    task.id,
-                    task.title,
-                    task.link,
-                    task.created_at.to_string(),
-                    task.done_at.map(|time| time.to_string()),
-                    task.in_progress,
-                ],
-            )?;
-        }
         // The next scan finds the files again by their paths.
         for doc in docs {
             tx.execute(
@@ -511,6 +539,21 @@ impl Store {
                 ],
             )?;
         }
+        for task in tasks {
+            tx.execute(
+                "INSERT INTO tasks (id, title, link, created_at, done_at, in_progress, doc)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    task.id,
+                    task.title,
+                    task.link,
+                    task.created_at.to_string(),
+                    task.done_at.map(|time| time.to_string()),
+                    task.in_progress,
+                    task.doc,
+                ],
+            )?;
+        }
         for record in attention {
             save_attention(&tx, &record.item_ref, &record.attention())?;
         }
@@ -518,7 +561,7 @@ impl Store {
         let waits = attention.iter().filter_map(|record| record.waiting_on.as_deref());
         let deleted = waits.filter_map(saved_ref).filter_map(|item_ref| match item_ref {
             ItemRef::Task(id) => Some(id),
-            ItemRef::Doc(_) => None,
+            ItemRef::Doc(_) | ItemRef::Row(_) => None,
         });
         if let Some(id) = deleted.max() {
             tx.execute("UPDATE sqlite_sequence SET seq = max(seq, ?1) WHERE name = 'tasks'", [id])?;
@@ -609,6 +652,9 @@ fn read_item(row: &Row) -> rusqlite::Result<Item> {
         item_ref: parse(row, 0, str::parse)?,
         title: row.get(1)?,
         link: row.get(2)?,
+        task: parse_optional(row, 14, str::parse)?
+            .map(|item_ref| Ok::<_, rusqlite::Error>(AttachedTask { item_ref, link: row.get(15)? }))
+            .transpose()?,
         created_at: parse(row, 3, str::parse)?,
         done_at: parse_optional(row, 4, str::parse)?,
         progress: if row.get(5)? { Progress::InProgress } else { Progress::NotStarted },
@@ -647,8 +693,160 @@ fn find_docs(conn: &Connection) -> Result<Vec<Doc>> {
     Ok(docs)
 }
 
+fn find_blockers(conn: &Connection) -> Result<Blockers> {
+    let docs = find_docs(conn)?;
+    let mut query = conn.prepare(&format!(
+        "SELECT i.ref, i.task, iif(i.kind = 0, i.link, i.task_link), a.waiting_on,
+                i.done_at IS NOT NULL
+         FROM {ITEMS} i JOIN attention a ON a.ref = i.ref ORDER BY i.kind, i.id"
+    ))?;
+    let states = query.query_map([], |row| {
+        let item_ref = parse(row, 0, str::parse)?;
+        let doc = docs.iter().find(|doc| doc.id.map(ItemRef::Doc).as_ref() == Some(&item_ref));
+        Ok(TaskState {
+            item_ref,
+            task: parse_optional(row, 1, str::parse)?,
+            link: row.get(2)?,
+            rows: doc.map(|doc| doc.place.row_ids()).unwrap_or_default(),
+            waiting_on: row.get(3)?,
+            is_done: row.get(4)?,
+        })
+    })?;
+    Ok(Blockers::new(states.collect::<Result<_, _>>()?))
+}
+
+fn find_linked_tasks(conn: &Connection) -> Result<Vec<LinkedTask>> {
+    let mut query = conn.prepare(
+        "SELECT id, coalesce(link, ''), doc, done_at IS NOT NULL FROM tasks
+         WHERE link IS NOT NULL OR doc IS NOT NULL ORDER BY id",
+    )?;
+    let tasks = query.query_map([], |row| {
+        Ok(LinkedTask {
+            id: row.get(0)?,
+            link: row.get(1)?,
+            doc: row.get(2)?,
+            is_done: row.get(3)?,
+        })
+    })?;
+    Ok(tasks.collect::<Result<_, _>>()?)
+}
+
+/// Attaches tasks to docs after the link of a task changed.
+fn attach_tasks(conn: &Connection, now: Timestamp) -> Result<()> {
+    let docs = find_docs(conn)?;
+    save_docs(conn, &docs, &docs, &[], now)
+}
+
+/// Saves the docs after a scan, with the links and the tasks that follow them.
+fn save_docs(
+    conn: &Connection,
+    known: &[Doc],
+    docs: &[Doc],
+    moves: &[(String, String)],
+    now: Timestamp,
+) -> Result<()> {
+    let mut tasks = find_linked_tasks(conn)?;
+    for task in &mut tasks {
+        if let Some(link) = docs::moved_link(&task.link, moves) {
+            conn.execute("UPDATE tasks SET link = ?2 WHERE id = ?1", params![task.id, link])?;
+            task.link = link;
+        }
+    }
+    let wanted = docs::attach(known, docs, &tasks);
+    let changed: Vec<_> = tasks
+        .iter()
+        .zip(wanted)
+        .filter(|(task, doc)| {
+            task.doc.is_some() != doc.is_some() || task.doc != doc.and_then(|i| docs[i].id)
+        })
+        .collect();
+    // Before a doc is hidden or closed, because the task takes its place in the order.
+    for (task, _) in &changed {
+        if let Some(doc) = task.doc {
+            detach(conn, task.id, doc)?;
+        }
+    }
+    let mut ids = Vec::new();
+    for (i, doc) in docs.iter().enumerate() {
+        let old = known.get(i);
+        ids.push(match doc.id {
+            Some(id) if old == Some(doc) => id,
+            _ => save_doc(conn, doc, old.is_some_and(|doc| doc.is_listed), now)?,
+        });
+    }
+    for (task, doc) in &changed {
+        if let Some(doc) = doc {
+            join(conn, task.id, ids[*doc])?;
+        }
+    }
+    Ok(())
+}
+
+fn find_attention(conn: &Connection, item_ref: &ItemRef) -> Result<Attention> {
+    let query = "SELECT due, planned_for, attention_at, urgency, waiting_on, project, last_touched,
+                        position
+                 FROM attention WHERE ref = ?1";
+    Ok(conn.query_row(query, [item_ref.to_string()], |row| read_attention(row, 0))?)
+}
+
+/// Attaches a task to a doc, which gets one record from the two. A choice about the doc wins over
+/// one about the task, except that the earlier deadline counts.
+fn join(conn: &Connection, task: i64, doc: i64) -> Result<()> {
+    let refs = [ItemRef::Task(task), ItemRef::Doc(doc)];
+    let (of_task, of_doc) = (find_attention(conn, &refs[0])?, find_attention(conn, &refs[1])?);
+    let started = "SELECT in_progress FROM docs WHERE id = ?1";
+    let is_chosen = conn.query_row(started, [doc], |row| row.get::<_, bool>(0))?
+        || of_doc.planned_for.is_some()
+        || of_doc.attention_at.is_some()
+        || of_doc.urgency.is_some()
+        || of_doc.waiting_on.is_some();
+    let due = [of_task.due, of_doc.due].into_iter().flatten().min();
+    let project = of_doc.project.clone().or(of_task.project.clone());
+    let last_touched = of_task.last_touched;
+    let mut attention = if is_chosen { of_doc } else { of_task };
+    (attention.due, attention.project) = (due, project);
+    // Now they are one item, which can't wait on itself.
+    attention.waiting_on =
+        attention.waiting_on.filter(|who| saved_ref(who).is_none_or(|who| !refs.contains(&who)));
+    if !is_chosen {
+        conn.execute(
+            "UPDATE docs SET in_progress = (SELECT in_progress FROM tasks WHERE id = ?1)
+             WHERE id = ?2",
+            [task, doc],
+        )?;
+    }
+    save_attention(conn, &refs[1], &attention)?;
+    save_attention(conn, &refs[0], &Attention::new(last_touched))?;
+    conn.execute("UPDATE tasks SET doc = ?2, in_progress = 0 WHERE id = ?1", [task, doc])?;
+    Ok(())
+}
+
+/// Makes a task its own item again. It takes the record with it, because it is the work that the
+/// choices were about, and the doc starts over.
+fn detach(conn: &Connection, task: i64, doc: i64) -> Result<()> {
+    let doc_ref = ItemRef::Doc(doc);
+    let mut attention = find_attention(conn, &doc_ref)?;
+    let mut blank = Attention::new(attention.last_touched);
+    if attention.position.is_some() {
+        blank.position = Some(bottom(conn)?);
+    } else {
+        // A backup can have a hidden doc.
+        attention.position = Some(bottom(conn)?);
+    }
+    save_attention(conn, &doc_ref, &blank)?;
+    save_attention(conn, &ItemRef::Task(task), &attention)?;
+    conn.execute(
+        "UPDATE tasks SET doc = NULL, in_progress = (SELECT in_progress FROM docs WHERE id = ?2)
+         WHERE id = ?1",
+        [task, doc],
+    )?;
+    conn.execute("UPDATE docs SET in_progress = 0 WHERE id = ?1", [doc])?;
+    Ok(())
+}
+
 /// Saves a doc that is new or that changed. A doc that starts to be listed goes to the bottom.
-fn save_doc(conn: &Connection, doc: &Doc, was_listed: bool, now: Timestamp) -> Result<()> {
+/// Returns its number.
+fn save_doc(conn: &Connection, doc: &Doc, was_listed: bool, now: Timestamp) -> Result<i64> {
     let id = match doc.id {
         Some(id) => id,
         None => {
@@ -688,7 +886,7 @@ fn save_doc(conn: &Connection, doc: &Doc, was_listed: bool, now: Timestamp) -> R
             params![ItemRef::Doc(id).to_string(), position],
         )?;
     }
-    Ok(())
+    Ok(id)
 }
 
 /// Reads the columns from `due` to `position`. `due` is column `first`.
