@@ -1097,6 +1097,41 @@ fn copy_puts_the_whole_link_on_the_clipboard() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn copy_finds_the_plan_with_the_next_step() {
+    let donna = Donna::new();
+    let home = donna.home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("plans/shed")).unwrap();
+    let path = |name: &str| home.join("plans").join(name).to_str().unwrap().to_owned();
+    let write = |name: &str, status: &str| {
+        std::fs::write(path(name), format!("# Shed\n\n**Status**: {status}\n")).unwrap();
+    };
+    write("shed/a-pr2.md", "Not started.");
+    write("shed/b-pr1.md", "Done.");
+    write("kite.md", "Done.");
+    donna.json(&["source", "add", "folder", "plans"]);
+    donna.json(&["add", "Paint the shed", "--link", "plans/shed"]);
+    let copied = |item: &str| {
+        let programs = [("wl-copy", "/bin/cat > /dev/null")];
+        let args = ["copy", item, "--json"];
+        let text = with_clipboard(&donna, &programs, &["WAYLAND_DISPLAY"], &args, 0).0;
+        serde_json::from_str::<Value>(&text).unwrap()["copied"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(copied("doc:1"), path("kite.md"));
+    assert_eq!((copied("1"), copied("doc:2")), (path("shed/a-pr2.md"), path("shed/a-pr2.md")));
+    // With no next step, it is the folder, or the only file in it.
+    write("shed/a-pr2.md", "Done.");
+    assert_eq!(copied("1"), path("shed"));
+    std::fs::remove_file(path("shed/b-pr1.md")).unwrap();
+    assert_eq!(copied("1"), path("shed/a-pr2.md"));
+    // A finished doc has its files until they are gone.
+    donna.json(&["done", "1"]);
+    assert_eq!(copied("1"), path("shed/a-pr2.md"));
+    std::fs::remove_dir_all(path("shed")).unwrap();
+    assert_eq!(copied("1"), path("shed"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn copy_uses_the_clipboard_program_of_the_desktop() {
     let donna = Donna::new();
     donna.json(&["add", "Fix it", "--link", "ENG-245"]);

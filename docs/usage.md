@@ -60,6 +60,8 @@ donna copy 3    # puts the link of task 3 on the clipboard
 
 This copies the whole link and prints it. The path of a file or folder starts at `/`, with no `~` and no quotes. It works for a finished task too. In [triage](#triage) and `donna plan`, press `c`.
 
+For a [plan](#choose-your-plan-folders), or a task that links to one, this copies the path of the file with the [next step](#see-how-far-a-plan-is). When there is no next step, it copies the path of the only file, or of the folder when that holds several.
+
 On Linux, this needs a clipboard program: `wl-copy` from the package `wl-clipboard` for Wayland, or `xclip` or `xsel` for X11. macOS has one already. Without it, or over SSH, Donna prints the link and an error, so you can select it by hand.
 
 ## See what you finished

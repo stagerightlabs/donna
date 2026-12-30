@@ -474,9 +474,14 @@ impl App {
         Ok((!files.is_empty()).then(|| Plans::read(&files, source)))
     }
 
-    /// The link of an item, in full, for the clipboard.
+    /// The link of an item, in full, for the clipboard. For a doc, this is the plan with the next
+    /// step, or the only plan. Its folder has the plans when neither is clear.
     pub fn link(&self, item_ref: &ItemRef) -> Result<String> {
-        self.show(item_ref)?.item.link.with_context(|| {
+        let item = self.show(item_ref)?.item;
+        if let Some(file) = self.plans(&item)?.as_ref().and_then(Plans::file) {
+            return Ok(file.to_owned());
+        }
+        item.link.with_context(|| {
             let id = item_ref.short();
             format!("{item_ref} has no link to copy. To add one: donna edit {id} --link <link>")
         })

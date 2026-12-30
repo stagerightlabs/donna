@@ -138,8 +138,18 @@ fn ask(
             }
             // This does not answer it either.
             Key::Char('c') => {
-                let Some(link) = &entry.item.link else { continue };
-                match input.copy(link) {
+                if entry.item.link.is_none() {
+                    continue;
+                }
+                // Another process can delete the task while it is on screen.
+                let link = match app.link(item_ref) {
+                    Ok(link) => link,
+                    Err(e) => {
+                        writeln!(out, "  {e:#}")?;
+                        continue;
+                    }
+                };
+                match input.copy(&link) {
                     Ok(()) => writeln!(out, "  Copied {link}")?,
                     // The link can still be selected by hand.
                     Err(e) => writeln!(out, "  {e:#}\n  {link}")?,
