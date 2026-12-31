@@ -154,30 +154,82 @@ pub fn groups(
         writeln!(out, "  {}{project}\n", style.dim("Project  "))?;
     }
     let mut first = true;
-    let mut counts = Vec::new();
     for entries in entries.chunk_by(|a, b| a.group() == b.group()) {
-        let name = group_name(&entries[0]);
         if !is_shown(&entries[0]) {
-            counts.push(format!("{} {}", entries.len(), name.to_lowercase()));
             continue;
         }
         if !first {
             write!(out, "\n\n")?;
         }
         first = false;
-        heading(out, name, entries.len(), style)?;
+        heading(out, group_name(&entries[0]), entries.len(), style)?;
         for entry in entries {
             columns.row(out, entry, style)?;
         }
     }
+    let counts = counts(entries, |entry| !is_shown(entry));
     if !counts.is_empty() {
         if !first {
             write!(out, "\n\n")?;
         }
-        writeln!(out, "  {}", style.dim(&counts.join(" · ")))?;
+        writeln!(out, "  {}", style.dim(&counts))?;
     }
     Ok(())
 }
+
+/// The size of each group that `counted` accepts, such as `22 later · 1 snoozed`.
+/// Expects the entries of a group side by side.
+pub(crate) fn counts(entries: &[Entry], counted: impl Fn(&Entry) -> bool) -> String {
+    let groups = entries.chunk_by(|a, b| a.group() == b.group());
+    let groups = groups.filter(|group| counted(&group[0]));
+    let counts =
+        groups.map(|group| format!("{} {}", group.len(), group_name(&group[0]).to_lowercase()));
+    counts.collect::<Vec<_>>().join(" · ")
+}
+
+/// Prints the rows of `groups`, or of `project` when there is one, for a view that can select a row.
+/// Returns the line of each entry, from 0.
+pub(crate) fn selectable(
+    out: &mut impl Write,
+    entries: &[Entry],
+    project: Option<&Project>,
+    style: Style,
+) -> io::Result<Vec<usize>> {
+    let rows: Vec<_> = entries.iter().collect();
+    let about = if project.is_some() { About::Project } else { About::Everything };
+    let columns = Columns::new(&rows, about, style.width);
+    let (mut lines, mut line) = (Vec::new(), 0);
+    // A project is one list, and the items with no place are apart from the others.
+    let is_together = |a: &Entry, b: &Entry| match project {
+        Some(_) => a.priority.is_some() == b.priority.is_some(),
+        None => a.group() == b.group(),
+    };
+    for group in entries.chunk_by(is_together) {
+        if line > 0 {
+            writeln!(out)?;
+            line += 1;
+        }
+        match project {
+            None => heading(out, group_name(&group[0]), group.len(), style)?,
+            Some(project) if line == 0 => {
+                heading(out, &project.to_string(), entries.len(), style)?;
+            }
+            Some(_) => {}
+        }
+        if project.is_none() || line == 0 {
+            line += HEADING_LINES;
+        }
+        for entry in group {
+            columns.row(out, entry, style)?;
+            lines.push(line);
+            line += 1;
+        }
+    }
+    Ok(lines)
+}
+
+/// The name of a group or project, and the blank line under it.
+pub(crate) const HEADING_LINES: usize = 2;
 
 fn heading(out: &mut impl Write, name: &str, count: usize, style: Style) -> io::Result<()> {
     writeln!(out, "  {}  {}\n", style.bold(name), style.dim(&count.to_string()))

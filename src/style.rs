@@ -39,6 +39,11 @@ impl Style {
         Self { width: self.width.map(|width| width.saturating_sub(columns)), ..self }
     }
 
+    /// The same emphasis, for lines of `columns`.
+    pub fn with_width(self, columns: usize) -> Self {
+        Self { width: Some(columns), ..self }
+    }
+
     pub fn bold(self, text: &str) -> String {
         self.wrap("1", text)
     }

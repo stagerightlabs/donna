@@ -20,4 +20,5 @@ pub mod style;
 pub mod terminal;
 pub mod trash;
 pub mod triage;
+pub mod ui;
 pub mod walk;
