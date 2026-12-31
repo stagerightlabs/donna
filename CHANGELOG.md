@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 (2026-12-31)
+
+### Features
+
+- **cli:** add a full-screen view ([#39](https://github.com/stagerightlabs/donna/pull/39))
+- **cli:** show, copy and finish plans ([#38](https://github.com/stagerightlabs/donna/pull/38))
+- **cli:** attach tasks to plans ([#37](https://github.com/stagerightlabs/donna/pull/37))
+- **source:** choose what marks a plan ([#36](https://github.com/stagerightlabs/donna/pull/36))
+- **cli:** show markdown plans as items ([#35](https://github.com/stagerightlabs/donna/pull/35))
+
 ## 0.6.0 (2026-12-29)
 
 ### Features
