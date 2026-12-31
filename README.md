@@ -10,6 +10,7 @@ donna              # what needs attention today
 donna list         # everything open, in groups
 donna plan         # plan the day: leftovers, new picks, order
 donna triage       # sort new and stale items, one key each
+donna ui           # everything on one screen, with the same keys
 donna done 1
 ```
 

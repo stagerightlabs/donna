@@ -618,7 +618,7 @@ fn today_counts_the_rest_when_it_is_empty() {
 #[test]
 fn commands_that_ask_refuse_to_run_without_a_terminal() {
     let donna = Donna::new();
-    for name in ["triage", "plan"] {
+    for name in ["triage", "plan", "ui"] {
         let error = donna.text(&[name], 1).1;
         assert!(error.contains(&format!("{name} needs a terminal")), "{error}");
         donna.text(&[name, "--json"], 2);

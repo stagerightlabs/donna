@@ -163,7 +163,7 @@ donna list -p garden                     # everything open in one project
 donna projects                           # every project with open tasks
 ```
 
-`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `next`, `find`, `history`, `plan` and `triage`.
+`donna list -p` prints one list in [your order](#put-tasks-in-order), with no groups. The reason on the right says where each task stands. `-p` also works with `today`, `next`, `find`, `history`, `plan`, `triage` and `ui`.
 
 A project is one word of up to 20 letters, digits, `-` or `_`. Capital letters don't matter. There is nothing to create first: a project exists while a task has it. A name that no task has is an error, so a typo does not look like an empty list.
 
@@ -191,6 +191,25 @@ Moving a task to a project does not count as working on it. A stale task stays i
 Each answer is saved at once, so you can stop at any time.
 
 A started item stays in SOON when you choose `later`. Snooze it instead to get it out of the way.
+
+## See everything on one screen
+
+`donna ui` fills the terminal with the groups of `donna list`, and shows the details of the selected task beside them, or below them in a narrow terminal.
+
+Press `o` for your projects. It lists them with the counts of `donna projects`, and shows the tasks of the selected one. Enter opens that project as one list in [your order](#put-tasks-in-order), as `donna list -p` prints it, and Escape goes back. `donna ui -p garden` starts in a project.
+
+The keys of [triage](#triage) work on the selected task. After an answer, the next task in the list is selected. These keys are different or new:
+
+| Key | What it does |
+| --- | --- |
+| Up and Down, or `k` and `j` | Select another task. Space goes down too. |
+| Page Up, Page Down, Home, End | Go further |
+| `o` | Choose a project, or everything |
+| `a` | Show the later and snoozed tasks too, or hide them again. In a project, only the snoozed ones are hidden. |
+| `r` | Read everything again, after a change in another terminal or in a plan |
+| `q` | Quit. Escape works too, except in a project that you chose with `o`, where it goes back. |
+
+Each answer is saved at once. If you press `d` by mistake, `donna reopen` brings the task back.
 
 ## Work on an item
 
@@ -386,7 +405,7 @@ bind a display-popup -E -w 80% -h 80% 'donna; exec "$SHELL"'
 
 ## Use Donna in a script
 
-Every command except `triage` and `plan` takes `--json`.
+Every command except `triage`, `plan` and `ui` takes `--json`.
 
 ```bash
 donna today --json | jq -r '.items[] | "\(.ref) \(.reason)"'

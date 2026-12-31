@@ -18,6 +18,7 @@ use donna::sources::Sources;
 use donna::style::Style;
 use donna::terminal::Terminal;
 use donna::triage::Group;
+use donna::ui;
 use donna::walk::walk;
 use serde_json::{Value, json};
 
@@ -258,6 +259,11 @@ enum Command {
         #[command(flatten)]
         scope: Scope,
     },
+    /// Open a full-screen view of the open tasks, with the keys of triage
+    Ui {
+        #[command(flatten)]
+        scope: Scope,
+    },
     /// Show everything about a task: its link, deadline, project, state and plan
     Show {
         /// The number at the start of a row, such as 3
@@ -387,7 +393,7 @@ enum NewSource {
 
 /// How `donna -h` groups the commands. Clap can only print them as one list.
 const COMMAND_GROUPS: [(&str, &[&str]); 5] = [
-    ("See", &["next", "list", "find", "show", "copy", "history", "projects"]),
+    ("See", &["next", "list", "find", "show", "copy", "history", "projects", "ui"]),
     ("Decide", &["plan", "triage", "today", "soon", "later", "snooze", "wait"]),
     ("Work", &["start", "done", "reopen", "rank"]),
     ("Change", &["add", "edit", "delete"]),
@@ -397,7 +403,7 @@ const COMMAND_GROUPS: [(&str, &[&str]); 5] = [
 /// The command line, with the help that the derive can't describe.
 fn command() -> clap::Command {
     let mut command = Cli::command();
-    for name in ["plan", "triage"] {
+    for name in ["plan", "triage", "ui"] {
         // They refuse --json, so their help must not offer it.
         let json = Arg::new("json").long("json").action(ArgAction::SetTrue).hide(true);
         command = command.mut_subcommand(name, |sub| sub.arg(json));
@@ -454,12 +460,13 @@ fn scope(cli: &mut Cli) -> Option<Project> {
             | Command::Find { scope, .. }
             | Command::History { scope, .. }
             | Command::Plan { scope }
-            | Command::Triage { scope },
+            | Command::Triage { scope }
+            | Command::Ui { scope },
         ) => scope.project.take(),
         Some(Command::Rank { project, .. }) => project.take(),
         Some(_) if before.is_some() => {
             let message = "before a command, --project works only with today, next, list, find, history, \
-                           plan, triage and rank";
+                           plan, triage, ui and rank";
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit()
         }
         Some(_) => None,
@@ -479,11 +486,12 @@ fn run(mut cli: Cli) -> Result<()> {
     let asks = match cli.command {
         Some(Command::Triage { .. }) => Some("triage"),
         Some(Command::Plan { .. }) => Some("plan"),
+        Some(Command::Ui { .. }) => Some("ui"),
         _ => None,
     };
     if let Some(name) = asks {
         if cli.json {
-            let message = format!("{name} asks questions, so it cannot be used with --json");
+            let message = format!("{name} waits for keys, so it cannot be used with --json");
             Cli::command().error(ErrorKind::ArgumentConflict, message).exit();
         }
         if !interactive {
@@ -574,6 +582,7 @@ fn run(mut cli: Cli) -> Result<()> {
         }
         Command::Plan { .. } => plan(&mut app, &mut Terminal, &mut out, project, style)?,
         Command::Triage { .. } => walk(&mut app, &mut Terminal, &mut out, project, style)?,
+        Command::Ui { .. } => ui::run(&mut app, &paths, project, style)?,
         Command::Show { item_ref } => {
             let entry = app.show(&item_ref)?;
             let plans = app.plans(&entry.item)?;
@@ -935,7 +944,7 @@ mod tests {
             let help = sub.render_long_help().to_string();
             // Lists and docs say "task".
             assert!(!help.contains("item") && !help.contains("REF"), "{help}");
-            let asks = ["plan", "triage"].contains(&&*name);
+            let asks = ["plan", "triage", "ui"].contains(&&*name);
             assert_eq!(help.contains("--json"), !asks, "{help}");
         }
     }

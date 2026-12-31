@@ -116,9 +116,7 @@ fn ask(
                 let prompt =
                     format!("  Until (tomorrow, friday, 3d, YYYY-MM-DD) [{DEFAULT_SNOOZE}]: ");
                 let Some(text) = input.line(out, &prompt)? else { continue };
-                let text = if text.trim().is_empty() { DEFAULT_SNOOZE } else { &text };
-                let when = text.parse::<When>().map_err(anyhow::Error::msg);
-                ("Snoozed", when.and_then(|when| app.snooze(item_ref, when)))
+                ("Snoozed", snooze(app, item_ref, &text))
             }
             Key::Char('w') => {
                 writeln!(out, "  Type the person, event or task you are waiting for,")?;
@@ -187,7 +185,14 @@ fn ask(
     }
 }
 
-fn file(app: &mut App, item_ref: &ItemRef, name: &str) -> Result<Entry> {
+/// Hides an item until the day that was typed. An empty answer is the default.
+pub(crate) fn snooze(app: &mut App, item_ref: &ItemRef, text: &str) -> Result<Entry> {
+    let text = if text.trim().is_empty() { DEFAULT_SNOOZE } else { text };
+    app.snooze(item_ref, text.parse::<When>().map_err(anyhow::Error::msg)?)
+}
+
+/// Moves an item to the project that was typed. An empty answer takes it out of its project.
+pub(crate) fn file(app: &mut App, item_ref: &ItemRef, name: &str) -> Result<Entry> {
     let filing = match name.trim() {
         "" => Filing::Out,
         name => Filing::In(name.parse().map_err(anyhow::Error::msg)?),

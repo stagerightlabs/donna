@@ -14,6 +14,12 @@ pub enum Key {
     Char(char),
     Enter,
     Backspace,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
     Escape,
     /// Ctrl-C or Ctrl-D, which send no signal in raw mode.
     Interrupt,
@@ -31,6 +37,12 @@ impl From<KeyEvent> for Key {
             KeyCode::Char(c) => Self::Char(c),
             KeyCode::Enter => Self::Enter,
             KeyCode::Backspace => Self::Backspace,
+            KeyCode::Up => Self::Up,
+            KeyCode::Down => Self::Down,
+            KeyCode::PageUp => Self::PageUp,
+            KeyCode::PageDown => Self::PageDown,
+            KeyCode::Home => Self::Home,
+            KeyCode::End => Self::End,
             KeyCode::Esc => Self::Escape,
             _ => Self::Other,
         }
@@ -78,7 +90,7 @@ impl Input for Terminal {
                     Key::Backspace => _ = text.pop(),
                     Key::Enter => break true,
                     Key::Escape | Key::Interrupt => break false,
-                    Key::Other => {}
+                    _ => {}
                 }
             }
         };
@@ -111,6 +123,6 @@ mod tests {
         assert_eq!(key(KeyCode::Char('d'), KeyModifiers::NONE), Key::Char('d'));
         assert_eq!(key(KeyCode::Char('d'), KeyModifiers::CONTROL), Key::Interrupt);
         assert_eq!(key(KeyCode::Char('n'), KeyModifiers::ALT), Key::Other);
-        assert_eq!(key(KeyCode::Up, KeyModifiers::NONE), Key::Other);
+        assert_eq!(key(KeyCode::Left, KeyModifiers::NONE), Key::Other);
     }
 }
